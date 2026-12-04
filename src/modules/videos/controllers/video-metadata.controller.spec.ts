@@ -1,14 +1,36 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
+import type { VideoRow } from '../../../db/schema.js';
 import { VideoMetadataController } from './video-metadata.controller.js';
 import {
   UpdateMetadataDto,
   VideoVisibility,
 } from '../dto/update-metadata.dto.js';
+import type { ContentQueryService } from '../services/content-query.service.js';
+import { VideoStatus } from '../video.entity.js';
+
+const crearVideoRowFixture = (overrides: Partial<VideoRow> = {}): VideoRow => ({
+  id: 'video-1',
+  status: 'borrador',
+  scheduled_at: null,
+  youtube_url: null,
+  thumbnail_url: null,
+  filename: 'video.mp4',
+  object_key: 'video-1/video.mp4',
+  minio_upload_id: 'upload-1',
+  size_bytes: 1024,
+  checksum_sha256: null,
+  checksum_declarado: null,
+  created_at: new Date('2026-01-01T00:00:00.000Z'),
+  ...overrides,
+});
 
 describe('VideoMetadataController', () => {
   let controller: VideoMetadataController;
   let mockMetadataService: any;
   let mockSessionValidator: any;
+  let mockContentQueryService: {
+    obtenerContenidos: Mock<ContentQueryService['obtenerContenidos']>;
+  };
 
   beforeEach(() => {
     mockMetadataService = {
@@ -46,20 +68,22 @@ describe('VideoMetadataController', () => {
       }),
     };
 
-    const mockContentQueryService: any = {
-      obtenerContenidos: vi.fn().mockResolvedValue({
-        items: [{ id: 'video-1' }],
-        totalItems: 1,
-        totalPages: 1,
-        currentPage: 1,
-      }),
+    mockContentQueryService = {
+      obtenerContenidos: vi
+        .fn<ContentQueryService['obtenerContenidos']>()
+        .mockResolvedValue({
+          items: [crearVideoRowFixture()],
+          totalItems: 1,
+          totalPages: 1,
+          currentPage: 1,
+        }),
     };
 
     controller = new VideoMetadataController(
       mockMetadataService,
       mockSessionValidator,
       mockStateService,
-      mockContentQueryService,
+      mockContentQueryService as unknown as ContentQueryService,
     );
   });
 
@@ -180,8 +204,20 @@ describe('VideoMetadataController', () => {
       const query = { page: 1, size: 10 };
       const resultado = await controller.consultarCatalogo(query);
 
+      expect(mockContentQueryService.obtenerContenidos).toHaveBeenCalledWith(
+        query,
+      );
       expect(resultado.totalItems).toBe(1);
       expect(resultado.items).toHaveLength(1);
+    });
+
+    it('propaga filtro por status, paginación y acepta correlationId', async () => {
+      const query = { status: VideoStatus.LISTO, page: 2, size: 5 };
+      await controller.consultarCatalogo(query, 'corr-catalogo-1');
+
+      expect(mockContentQueryService.obtenerContenidos).toHaveBeenCalledWith(
+        query,
+      );
     });
   });
 });
