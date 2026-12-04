@@ -5,50 +5,8 @@
     {
       "idx": 0,
       "version": "7",
-      "when": 1788910536131,
-      "tag": "0000_amused_gauntlet",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "7",
-      "when": 1788930054206,
-      "tag": "0001_naive_patriot",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "7",
-      "when": 1789751537840,
-      "tag": "0002_flawless_ma_gnuci",
-      "breakpoints": true
-    },
-    {
-      "idx": 3,
-      "version": "7",
-      "when": 1790627651957,
-      "tag": "0003_us_a5_checksum_unico",
-      "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "7",
-      "when": 1790801021640,
-      "tag": "0004_borradores_abandonados",
-      "breakpoints": true
-    },
-    {
-      "idx": 5,
-      "version": "7",
-      "when": 1791342957633,
-      "tag": "0005_metadata_versions_sync",
-      "breakpoints": true
-    },
-    {
-      "idx": 6,
-      "version": "7",
-      "when": 1792200157368,
-      "tag": "0006_loving_giant_girl",
+      "when": 1796421736181,
+      "tag": "0000_initial_schema",
       "breakpoints": true
     }
   ]

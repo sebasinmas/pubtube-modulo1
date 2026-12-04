@@ -1,3 +1,4 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsString,
   IsNotEmpty,
@@ -22,6 +23,11 @@ export const TAGS_MAX_COUNT = 15;
 export const TAG_MAX_LENGTH = 50;
 
 export class UpdateMetadataDto {
+  @ApiProperty({
+    description: 'Título del video',
+    maxLength: TITLE_MAX_LENGTH,
+    example: 'Introducción a NestJS',
+  })
   @IsString({ message: 'El título debe ser un texto' })
   @IsNotEmpty({ message: 'El título es obligatorio' })
   @Matches(/\S/, { message: 'El título no puede contener solo espacios' })
@@ -30,6 +36,11 @@ export class UpdateMetadataDto {
   })
   title: string;
 
+  @ApiPropertyOptional({
+    description: 'Descripción del video',
+    maxLength: DESCRIPTION_MAX_LENGTH,
+    example: 'Guía práctica de PubTube',
+  })
   @IsOptional()
   @IsString({ message: 'La descripción debe ser un texto' })
   @MaxLength(DESCRIPTION_MAX_LENGTH, {
@@ -37,6 +48,12 @@ export class UpdateMetadataDto {
   })
   description?: string;
 
+  @ApiPropertyOptional({
+    description: 'Etiquetas del video (máximo 15, sin repetir)',
+    type: [String],
+    maxItems: TAGS_MAX_COUNT,
+    example: ['nestjs', 'pubtube'],
+  })
   @IsOptional()
   @IsArray({ message: 'Las etiquetas deben enviarse como un arreglo' })
   @ArrayUnique({ message: 'Las etiquetas no pueden repetirse' })
@@ -51,6 +68,11 @@ export class UpdateMetadataDto {
   })
   tags?: string[];
 
+  @ApiProperty({
+    description: 'Visibilidad del video',
+    enum: VideoVisibility,
+    example: VideoVisibility.PUBLIC,
+  })
   @IsNotEmpty({ message: 'La visibilidad es obligatoria' })
   @IsEnum(VideoVisibility, { message: 'Visibilidad inválida' })
   visibility: VideoVisibility;

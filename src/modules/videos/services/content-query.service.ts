@@ -28,7 +28,7 @@ export class ContentQueryService {
         .select()
         .from(videos)
         .where(condition)
-        .orderBy(desc(videos.created_at))
+        .orderBy(desc(videos.created_at), desc(videos.id))
         .limit(size)
         .offset(offset),
       this.db.select({ count: count() }).from(videos).where(condition),
