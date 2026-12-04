@@ -22,8 +22,10 @@ import {
   ApiConflictResponse,
   ApiCreatedResponse,
   ApiGoneResponse,
+  ApiHeader,
   ApiNotFoundResponse,
   ApiOkResponse,
+  ApiOperation,
   ApiPayloadTooLargeResponse,
   ApiTags,
   ApiUnprocessableEntityResponse,
@@ -84,6 +86,12 @@ function contenidoDuplicado(existingContentId: string): ConflictException {
   });
 }
 
+const CORRELATION_ID_HEADER = {
+  name: 'x-correlation-id',
+  required: false,
+  description: 'ID de correlación opcional para trazabilidad distribuida',
+} as const;
+
 @ApiTags('content')
 @Controller('api/content')
 export class VideoUploadController {
@@ -101,6 +109,10 @@ export class VideoUploadController {
 
   @Post('init')
   @HttpCode(201)
+  @ApiOperation({
+    summary: 'Iniciar sesión de carga resumible multipart (US-A1/US-A5)',
+  })
+  @ApiHeader(CORRELATION_ID_HEADER)
   @ApiCreatedResponse({ type: InitUploadResponseDto })
   @ApiBadRequestResponse({
     description: 'Falta filename/sizeBytes o checksum con formato inválido',
@@ -197,6 +209,9 @@ export class VideoUploadController {
   }
 
   @Get(':sessionId/part/:partNumber')
+  @ApiOperation({
+    summary: 'Obtener URL prefirmada para subir una parte (US-A1)',
+  })
   @ApiNotFoundResponse({ description: 'Sesión de subida no encontrada' })
   @ApiConflictResponse({
     description:
@@ -229,6 +244,8 @@ export class VideoUploadController {
   }
 
   @Get('upload/:sessionId/status')
+  @ApiOperation({ summary: 'Listar partes ya subidas de una sesión (US-A1)' })
+  @ApiHeader(CORRELATION_ID_HEADER)
   @ApiNotFoundResponse({ description: 'Sesión de subida no encontrada' })
   @ApiConflictResponse({
     description:
@@ -269,6 +286,11 @@ export class VideoUploadController {
 
   @Post('upload/:sessionId/complete')
   @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'Completar subida multipart, validar SHA-256 y emitir video.uploaded (US-A1/US-A5)',
+  })
+  @ApiHeader(CORRELATION_ID_HEADER)
   @ApiOkResponse({ type: CompleteUploadResponseDto })
   @ApiNotFoundResponse({ description: 'Sesión de subida no encontrada' })
   @ApiConflictResponse({

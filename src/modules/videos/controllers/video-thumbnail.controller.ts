@@ -17,6 +17,7 @@ import {
   ApiConsumes,
   ApiNotFoundResponse,
   ApiOkResponse,
+  ApiOperation,
   ApiPayloadTooLargeResponse,
   ApiTags,
   ApiUnsupportedMediaTypeResponse,
@@ -44,6 +45,9 @@ export class VideoThumbnailController {
   */
   @Post(':id/thumbnail')
   @HttpCode(200)
+  @ApiOperation({
+    summary: 'Subir o reemplazar la miniatura del video (US-A3)',
+  })
   @UseInterceptors(
     FileInterceptor('file', {
       limits: { fileSize: MAX_THUMBNAIL_SIZE_BYTES, files: 1 },
