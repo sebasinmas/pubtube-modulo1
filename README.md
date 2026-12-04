@@ -16,11 +16,14 @@ Sus responsabilidades abarcan desde la ingesta de los archivos multimedia hasta 
 
 > **Nota:** Esto se actualizará a medida que avancen los Sprints del proyecto.
 
-| Historia                      | Estado                   | Descripción                                                                                                                                                                                                                  |
-| ----------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **US-A1: Carga resumible**    | ✅ Expuesta vía HTTP     | Subida por partes (S3 Multipart) con URLs prefirmadas, consulta de progreso y cálculo de checksum SHA-256 al completar.                                                                                                      |
-| **US-A5: Anti-duplicados**    | ✅ Expuesta vía HTTP     | `checksum` SHA-256 opcional en `init` (409 "Este video ya existe en el catálogo"; también detiene subidas en curso), verificación de integridad al completar (422 si difiere) e índice único global sobre `checksum_sha256`. |
-| **US-A4: Máquina de estados** | 🟡 Solo capa de servicio | Transiciones `borrador → listo → programado` en `VideoStateService` (aún sin endpoints HTTP). El paso `programado → publicado` lo realiza un cron job cada 5 minutos.                                                        |
+| Historia                                   | Estado                   | Descripción                                                                                                                                                                                                                  |
+| ------------------------------------------ | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **US-A1: Carga resumible**                 | ✅ Expuesta vía HTTP     | Subida por partes (S3 Multipart) con URLs prefirmadas, consulta de progreso y cálculo de checksum SHA-256 al completar.                                                                                                      |
+| **US-A2: Metadatos versionados**           | ✅ Expuesta vía HTTP     | `PUT /api/content/:id/metadata`, `GET /api/content/:id`, `GET /api/content/:id/metadata`, historial inmutable y evento `metadata.updated`.                                                                                    |
+| **US-A3: Miniatura del contenido**         | ✅ Expuesta vía HTTP     | `POST /api/content/:id/thumbnail`, validación jpg/png y tamaño configurable en Garage.                                                                                                                                       |
+| **US-A4: Máquina de estados**              | 🟡 Parcial               | `POST /api/content/:id/listo` expuesto vía HTTP; `listo → programado` en capa de servicio; `programado → publicado` vía cron cada 5 min.                                                                                     |
+| **US-A5: Anti-duplicados**                 | ✅ Expuesta vía HTTP     | `checksum` SHA-256 opcional en `init` (409 "Este video ya existe en el catálogo"; también detiene subidas en curso), verificación de integridad al completar (422 si difiere) e índice único global sobre `checksum_sha256`. |
+| **US-A6: Consulta y filtrado del catálogo** | ✅ Expuesta vía HTTP     | `GET /api/content` con filtros por `status`, paginación `page`/`size`, validación 400 e índice `videos_status_idx`.                                                                                                            |
 
 ---
 
@@ -189,7 +192,7 @@ docker compose up -d --wait db garage garage-setup migrate
 pnpm run start:dev --env-file .env
 ```
 
-> `.env.example` ya trae `MINIO_PORT=9000`, el valor correcto para este modo. Si no se define `PORT`, la API escucha en el `3000`. Tras cambiar el esquema, aplica las migraciones con `pnpm run db:migrate` (lee `.env`).
+> `.env.example` ya trae `MINIO_PORT=9000` y `API_PORT=8000`, los valores correctos para este modo (si no se definen `PORT` ni `API_PORT`, la API escucha en el `3000`). Swagger UI queda disponible en `http://localhost:8000/api/docs`. Tras cambiar el esquema, aplica las migraciones con `pnpm run db:migrate` (lee `.env`).
 
 ### 4. Object Storage: Garage
 
