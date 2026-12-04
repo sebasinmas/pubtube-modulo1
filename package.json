@@ -30,6 +30,7 @@
     "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
     "test:integration": "tsx scripts/test-integration.ts",
     "test:integration:manual": "vitest run --config ./vitest.config.e2e.ts",
+    "demo:upload": "tsx scripts/upload-video.ts",
     "prepare": "lefthook install"
   },
   "dependencies": {
