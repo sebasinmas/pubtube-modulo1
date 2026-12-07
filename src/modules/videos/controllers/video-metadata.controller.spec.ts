@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
+import { NotFoundException } from '@nestjs/common';
 import type { VideoRow } from '../../../db/schema.js';
 import { VideoMetadataController } from './video-metadata.controller.js';
 import {
@@ -49,6 +50,15 @@ describe('VideoMetadataController', () => {
         contentId: 'abc',
         metadata: { id: 'mv-1', version: 2 },
         historial: [{ id: 'mv-1', version: 2 }],
+      }),
+      obtenerHistorialConEstado: vi.fn().mockResolvedValue({
+        contentId: '11111111-1111-4111-8111-111111111111',
+        status: VideoStatus.LISTO,
+        currentMetadata: { id: 'mv-2', version: 2 },
+        history: [
+          { id: 'mv-2', version: 2 },
+          { id: 'mv-1', version: 1 },
+        ],
       }),
       obtenerVersion: vi.fn().mockResolvedValue({
         status: 200,
@@ -217,6 +227,65 @@ describe('VideoMetadataController', () => {
 
       expect(mockContentQueryService.obtenerContenidos).toHaveBeenCalledWith(
         query,
+      );
+    });
+  });
+
+  describe('GET /api/content/:contentId/history (US-A2.5)', () => {
+    const contentId = '11111111-1111-4111-8111-111111111111';
+
+    it('valida sesión, delega en el servicio y devuelve estado actual e historial descendente', async () => {
+      const resultado = await controller.obtenerHistorial(
+        contentId,
+        'corr-history-1',
+      );
+
+      expect(mockSessionValidator.validar).toHaveBeenCalledTimes(1);
+      expect(
+        mockMetadataService.obtenerHistorialConEstado,
+      ).toHaveBeenCalledWith(contentId);
+      expect(resultado.contentId).toBe(contentId);
+      expect(resultado.status).toBe(VideoStatus.LISTO);
+      expect(resultado.currentMetadata?.version).toBe(2);
+      expect(resultado.history.map((v) => v.version)).toEqual([2, 1]);
+    });
+
+    it('acepta peticiones sin header x-correlation-id', async () => {
+      const resultado = await controller.obtenerHistorial(contentId, undefined);
+
+      expect(mockSessionValidator.validar).toHaveBeenCalledTimes(1);
+      expect(
+        mockMetadataService.obtenerHistorialConEstado,
+      ).toHaveBeenCalledWith(contentId);
+      expect(resultado.status).toBe(VideoStatus.LISTO);
+    });
+
+    it('devuelve currentMetadata null e history vacío para un borrador sin metadatos', async () => {
+      mockMetadataService.obtenerHistorialConEstado.mockResolvedValue({
+        contentId,
+        status: VideoStatus.BORRADOR,
+        currentMetadata: null,
+        history: [],
+      });
+
+      const resultado = await controller.obtenerHistorial(contentId);
+
+      expect(resultado.status).toBe(VideoStatus.BORRADOR);
+      expect(resultado.currentMetadata).toBeNull();
+      expect(resultado.history).toEqual([]);
+    });
+
+    it('propaga NotFoundException con CONTENT_NOT_FOUND cuando el contenido no existe', async () => {
+      mockMetadataService.obtenerHistorialConEstado.mockRejectedValue(
+        new NotFoundException({
+          statusCode: 404,
+          error: 'CONTENT_NOT_FOUND',
+          message: 'Contenido no encontrado',
+        }),
+      );
+
+      await expect(controller.obtenerHistorial(contentId)).rejects.toThrow(
+        NotFoundException,
       );
     });
   });

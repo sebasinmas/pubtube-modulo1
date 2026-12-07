@@ -1,7 +1,9 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { NotFoundException } from '@nestjs/common';
+import { desc } from 'drizzle-orm';
+import { metadataVersions } from '../../../db/schema.js';
 import { VideoMetadataService } from './video-metadata.service.js';
-import { VideoVisibility } from '../video.entity.js';
+import { VideoStatus, VideoVisibility } from '../video.entity.js';
 import { UpdateMetadataDto } from '../dto/update-metadata.dto.js';
 
 interface MockDbOptions {
@@ -18,6 +20,7 @@ function createMockDb(options: MockDbOptions = {}) {
   const chain: any = {};
   chain.select = vi.fn(() => chain);
   chain.from = vi.fn(() => chain);
+  chain.leftJoin = vi.fn(() => chain);
   chain.where = vi.fn(() => chain);
   chain.for = vi.fn(() => chain);
   chain.orderBy = vi.fn(() => chain);
@@ -256,4 +259,148 @@ describe('VideoMetadataService.obtenerVersion', () => {
       NotFoundException,
     );
   });
+});
+
+describe('VideoMetadataService.obtenerHistorialConEstado (US-A2.5)', () => {
+  const NOW = new Date('2026-10-15T15:35:00.000Z');
+  const CONTENT_ID = '11111111-1111-4111-8111-111111111111';
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('ejecuta un LEFT JOIN entre videos y metadata_versions ordenado por version descendente y devuelve estado + historial', async () => {
+    const v3 = filaBase({
+      id: 'mv-3',
+      videoId: CONTENT_ID,
+      version: 3,
+      title: 'Tercera versión',
+      description: 'Desc v3',
+      tags: ['nestjs', 'v3'],
+      visibility: 'public',
+      createdAt: new Date(NOW.getTime()),
+    });
+    const v2 = filaBase({
+      id: 'mv-2',
+      videoId: CONTENT_ID,
+      version: 2,
+      title: 'Segunda versión',
+      description: 'Desc v2',
+      tags: ['nestjs'],
+      visibility: 'unlisted',
+      createdAt: new Date(NOW.getTime() - 60_000),
+    });
+    const v1 = filaBase({
+      id: 'mv-1',
+      videoId: CONTENT_ID,
+      version: 1,
+      title: 'Primera versión',
+      description: null,
+      tags: null,
+      visibility: 'private',
+      createdAt: new Date(NOW.getTime() - 120_000),
+    });
+
+    const mockDb = createMockDb({
+      selects: [
+        [
+          { videoId: CONTENT_ID, videoStatus: 'listo', metadata: v3 },
+          { videoId: CONTENT_ID, videoStatus: 'listo', metadata: v2 },
+          { videoId: CONTENT_ID, videoStatus: 'listo', metadata: v1 },
+        ],
+      ],
+    });
+    const mockBroker = { publish: vi.fn() };
+    const service = new VideoMetadataService(mockDb, mockBroker as never);
+
+    const resultado = await service.obtenerHistorialConEstado(CONTENT_ID);
+
+    expect(mockDb.select).toHaveBeenCalledTimes(1);
+    expect(mockDb.leftJoin).toHaveBeenCalledTimes(1);
+    expect(mockDb.orderBy).toHaveBeenCalledWith(desc(metadataVersions.version));
+    expect(mockBroker.publish).not.toHaveBeenCalled();
+
+    expect(resultado.contentId).toBe(CONTENT_ID);
+    expect(resultado.status).toBe(VideoStatus.LISTO);
+    expect(resultado.currentMetadata).toEqual({
+      id: 'mv-3',
+      version: 3,
+      title: 'Tercera versión',
+      description: 'Desc v3',
+      tags: ['nestjs', 'v3'],
+      visibility: VideoVisibility.PUBLIC,
+      createdAt: new Date(NOW.getTime()),
+    });
+    expect(resultado.history.map((m) => m.version)).toEqual([3, 2, 1]);
+    expect(resultado.history[0]).toEqual(resultado.currentMetadata);
+    expect(resultado.history[2].title).toBe('Primera versión');
+  });
+
+  it('devuelve status actual, currentMetadata null e history vacío cuando el video aún no tiene versiones de metadatos', async () => {
+    const mockDb = createMockDb({
+      selects: [
+        [{ videoId: CONTENT_ID, videoStatus: 'borrador', metadata: null }],
+      ],
+    });
+    const mockBroker = { publish: vi.fn() };
+    const service = new VideoMetadataService(mockDb, mockBroker as never);
+
+    const resultado = await service.obtenerHistorialConEstado(CONTENT_ID);
+
+    expect(resultado).toMatchObject({
+      contentId: CONTENT_ID,
+      status: VideoStatus.BORRADOR,
+      currentMetadata: null,
+      history: [],
+    });
+    expect(mockBroker.publish).not.toHaveBeenCalled();
+  });
+
+  it.each(Object.values(VideoStatus))(
+    'refleja fielmente el estado editorial "%s" del video',
+    async (estado) => {
+      const mockDb = createMockDb({
+        selects: [
+          [{ videoId: CONTENT_ID, videoStatus: estado, metadata: null }],
+        ],
+      });
+      const mockBroker = { publish: vi.fn() };
+      const service = new VideoMetadataService(mockDb, mockBroker as never);
+
+      const resultado = await service.obtenerHistorialConEstado(CONTENT_ID);
+
+      expect(resultado.status).toBe(estado);
+    },
+  );
+
+  it('lanza NotFoundException con código CONTENT_NOT_FOUND cuando el video no existe', async () => {
+    const mockDb = createMockDb({ selects: [[]] });
+    const mockBroker = { publish: vi.fn() };
+    const service = new VideoMetadataService(mockDb, mockBroker as never);
+
+    let errorCapturado: unknown;
+    try {
+      await service.obtenerHistorialConEstado(CONTENT_ID);
+    } catch (error) {
+      errorCapturado = error;
+    }
+
+    expect(errorCapturado).toBeInstanceOf(NotFoundException);
+    expect((errorCapturado as NotFoundException).getStatus()).toBe(404);
+    expect((errorCapturado as NotFoundException).getResponse()).toMatchObject({
+      statusCode: 404,
+      error: 'CONTENT_NOT_FOUND',
+      message: expect.any(String),
+    });
+    expect(mockBroker.publish).not.toHaveBeenCalled();
+  });
+
+  it.todo(
+    'lanza 404 CONTENT_NOT_FOUND si el video no pertenece al creador autenticado (pendiente de identidad de creador desde Módulo 4)',
+  );
 });
