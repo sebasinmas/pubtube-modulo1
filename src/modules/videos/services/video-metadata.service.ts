@@ -4,7 +4,16 @@ import { metadataVersions, videos } from '../../../db/schema.js';
 import type { DrizzleDb } from '../../../db/types.js';
 import { MessageBrokerService } from '../../../infrastructure/messaging/message-broker.service.js';
 import { UpdateMetadataDto } from '../dto/update-metadata.dto.js';
-import { VideoMetadata, VideoVisibility } from '../video.entity.js';
+import {
+  ContentHistoryResponseDto,
+  ContentNotFoundErrorDto,
+  MetadataVersionItemDto,
+} from '../dto/content-history.dto.js';
+import {
+  VideoMetadata,
+  VideoStatus,
+  VideoVisibility,
+} from '../video.entity.js';
 
 type FilaMetadata = typeof metadataVersions.$inferSelect;
 type DatabaseVisibility = 'public' | 'private' | 'unlisted';
@@ -153,6 +162,50 @@ export class VideoMetadataService {
       metadata: filas[0] ? this.aEntidad(filas[0]) : null,
       historial: filas.map((fila) => this.aEntidad(fila)),
     };
+  }
+
+  /**
+   * Obtiene el estado editorial presente del video junto con la lista inmutable
+   * de versiones históricas en `metadata_versions` (ordenadas por versión
+   * descendente) mediante un LEFT JOIN (US-A2.5).
+   */
+  async obtenerHistorialConEstado(
+    contentId: string,
+  ): Promise<ContentHistoryResponseDto> {
+    const filas = await this.db
+      .select({
+        videoId: videos.id,
+        videoStatus: videos.status,
+        metadata: metadataVersions,
+      })
+      .from(videos)
+      .leftJoin(metadataVersions, eq(metadataVersions.videoId, videos.id))
+      .where(eq(videos.id, contentId))
+      .orderBy(desc(metadataVersions.version));
+
+    if (filas.length === 0) {
+      throw new NotFoundException(
+        new ContentNotFoundErrorDto({
+          statusCode: 404,
+          error: 'CONTENT_NOT_FOUND',
+          message: 'Contenido no encontrado',
+        }),
+      );
+    }
+
+    const history = filas
+      .filter(
+        (fila): fila is typeof fila & { metadata: FilaMetadata } =>
+          fila.metadata !== null,
+      )
+      .map((fila) => new MetadataVersionItemDto(this.aEntidad(fila.metadata)));
+
+    return new ContentHistoryResponseDto({
+      contentId: filas[0].videoId,
+      status: filas[0].videoStatus as VideoStatus,
+      currentMetadata: history[0] ?? null,
+      history,
+    });
   }
 
   /** Lee una versión puntual de metadatos. */

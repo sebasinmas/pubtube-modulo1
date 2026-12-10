@@ -8,6 +8,7 @@ import {
   Logger,
   Param,
   ParseIntPipe,
+  ParseUUIDPipe,
   Post,
   Put,
   Query,
@@ -31,6 +32,10 @@ import {
   GetContentQueryDto,
   GetContentResponseDto,
 } from '../dto/get-content.dto.js';
+import {
+  ContentHistoryResponseDto,
+  ContentNotFoundErrorDto,
+} from '../dto/content-history.dto.js';
 import { VideoMetadataService } from '../services/video-metadata.service.js';
 import { VideoStateService } from '../services/video-state.service.js';
 import { ContentQueryService } from '../services/content-query.service.js';
@@ -171,6 +176,41 @@ export class VideoMetadataController {
     );
 
     return this.videoMetadataService.obtenerMetadatos(contentId);
+  }
+
+  /**
+   * Devuelve el estado editorial actual del video junto con el historial
+   * inmutable de sus versiones de metadatos ordenadas descendentemente (US-A2.5).
+   */
+  @Get(':contentId/history')
+  @ApiOperation({
+    summary:
+      'Obtener estado actual del video e historial inmutable de metadatos (US-A2.5)',
+  })
+  @ApiParam({ name: 'contentId', format: 'uuid', description: 'ID del video' })
+  @ApiHeader(CORRELATION_ID_HEADER)
+  @ApiOkResponse({
+    description: 'Estado actual del video e historial de metadatos ordenado',
+    type: ContentHistoryResponseDto,
+  })
+  @ApiBadRequestResponse({
+    description: 'El parámetro contentId no tiene formato UUID válido',
+  })
+  @ApiNotFoundResponse({
+    description: 'El contenido no existe',
+    type: ContentNotFoundErrorDto,
+  })
+  async obtenerHistorial(
+    @Param('contentId', new ParseUUIDPipe()) contentId: string,
+    @Headers('x-correlation-id') correlationId?: string,
+  ): Promise<ContentHistoryResponseDto> {
+    await this.sessionValidator.validar();
+
+    this.logger.log(
+      `Consultando historial y estado actual [ContentID: ${contentId}] [CorrelationID: ${correlationId || 'N/A'}]`,
+    );
+
+    return this.videoMetadataService.obtenerHistorialConEstado(contentId);
   }
 
   /**
