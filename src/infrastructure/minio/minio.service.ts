@@ -211,7 +211,7 @@ export class MinioService {
   }
 
   /*
-    URL persistente del objeto para el contrato video.uploaded. Se usa el
+    URL persistente del objeto para el contrato m1.video.uploaded. Se usa el
     esquema s3:// (bucket + key) en vez de una URL HTTP: no caduca como una
     prefirmada y no depende del endpoint con el que se firmó la API.
   */

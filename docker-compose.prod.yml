@@ -21,6 +21,8 @@ services:
       dockerfile: Dockerfile
       target: production
     container_name: module1-content-prod
+    # Node no debe ser PID 1: así termina en cuanto cierra la mensajería.
+    init: true
     restart: always
     ports:
       - '${API_PORT:-8000}:8000'
@@ -38,6 +40,12 @@ services:
       AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
       AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
       MAX_THUMBNAIL_SIZE_BYTES: ${MAX_THUMBNAIL_SIZE_BYTES:-2097152}
+      RABBITMQ_HOST: ${RABBITMQ_DOCKER_HOST:-rabbitmq}
+      RABBITMQ_PORT: ${RABBITMQ_PORT:-5672}
+      RABBITMQ_VHOST: ${RABBITMQ_VHOST:-/}
+      RABBITMQ_USER: ${RABBITMQ_USER:?}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?}
+      RABBITMQ_EXCHANGE: ${RABBITMQ_EXCHANGE:-pubtube.events}
     depends_on:
       db:
         condition: service_healthy
@@ -47,6 +55,7 @@ services:
         condition: service_completed_successfully
     networks:
       - module1-prod-net
+      - pubtube-broker
     logging: *default-logging
 
   # ─────────────────────────────────────────────
@@ -159,3 +168,7 @@ volumes:
 networks:
   module1-prod-net:
     driver: bridge
+  # Red del broker (M2/core): debe existir antes de levantar el stack.
+  pubtube-broker:
+    external: true
+    name: ${RABBITMQ_NETWORK:-pubtube-network}

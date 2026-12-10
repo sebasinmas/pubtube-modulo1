@@ -11,6 +11,7 @@ import {
   check,
   uniqueIndex,
   index,
+  jsonb,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
@@ -81,3 +82,38 @@ export const metadataVersions = pgTable(
     ),
   ],
 );
+
+/*
+  Outbox transaccional: cada evento se escribe junto al cambio que lo origina y
+  el relay lo envía a RabbitMQ. `id` coincide con EventEnvelope.id.
+*/
+export const outboxEvents = pgTable(
+  'outbox_events',
+  {
+    id: uuid('id').primaryKey(),
+    routing_key: varchar('routing_key', { length: 255 }).notNull(),
+    envelope: jsonb('envelope').$type<Record<string, unknown>>().notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    next_attempt_at: timestamp('next_attempt_at', {
+      mode: 'date',
+      withTimezone: true,
+    })
+      .defaultNow()
+      .notNull(),
+    published_at: timestamp('published_at', {
+      mode: 'date',
+      withTimezone: true,
+    }),
+    last_error: text('last_error'),
+    created_at: timestamp('created_at', { mode: 'date', withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [
+    index('outbox_events_pendientes_idx')
+      .on(t.next_attempt_at)
+      .where(sql`${t.published_at} IS NULL`),
+  ],
+);
+
+export type OutboxRow = typeof outboxEvents.$inferSelect;

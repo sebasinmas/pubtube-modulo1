@@ -98,7 +98,7 @@ describe('VideoMetadataService.actualizarMetadatos', () => {
     });
 
     expect(mockBroker.publish).toHaveBeenCalledWith(
-      'metadata.updated',
+      'm1.metadata.updated',
       {
         contentId: 'abc',
         version: 1,
@@ -106,7 +106,7 @@ describe('VideoMetadataService.actualizarMetadatos', () => {
         tags: ['educación', 'tutorial'],
         visibility: 'public',
       },
-      { correlationId: 'corr-1' },
+      { correlationId: 'corr-1', tx: mockDb },
     );
   });
 
@@ -133,7 +133,7 @@ describe('VideoMetadataService.actualizarMetadatos', () => {
       visibility: 'private',
     });
     expect(mockBroker.publish).toHaveBeenCalledWith(
-      'metadata.updated',
+      'm1.metadata.updated',
       expect.objectContaining({ version: 3 }),
       expect.any(Object),
     );

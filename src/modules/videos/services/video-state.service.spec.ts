@@ -43,6 +43,7 @@ function createMockDb(video: { id: string; status: VideoStatusValue } | null) {
 
   return {
     db: { transaction } as unknown as DrizzleDb,
+    tx,
     transaction,
     selectFor,
     update,
@@ -74,8 +75,8 @@ describe('VideoStateService', () => {
   });
 
   describe('marcarComoListo (borrador → listo)', () => {
-    it('actualiza el estado bloqueando la fila y publica metadata.updated', async () => {
-      const { service, publish, selectFor, updateSet } = createService({
+    it('actualiza el estado bloqueando la fila y publica m1.metadata.updated', async () => {
+      const { service, publish, selectFor, updateSet, tx } = createService({
         id: VIDEO_ID,
         status: 'borrador',
       });
@@ -90,7 +91,7 @@ describe('VideoStateService', () => {
       expect(selectFor).toHaveBeenCalledWith('update');
       expect(updateSet).toHaveBeenCalledWith({ status: 'listo' });
       expect(publish).toHaveBeenCalledWith(
-        'metadata.updated',
+        'm1.metadata.updated',
         {
           contentId: VIDEO_ID,
           version: 1,
@@ -98,12 +99,24 @@ describe('VideoStateService', () => {
           tags: ['educación'],
           visibility: 'public',
         },
-        { correlationId: 'corr-id' },
+        { correlationId: 'corr-id', tx },
       );
     });
 
-    it('publica tags vacíos cuando la metadata no trae tags', async () => {
+    it('si no se puede registrar el evento, la transacción falla (rollback)', async () => {
       const { service, publish } = createService({
+        id: VIDEO_ID,
+        status: 'borrador',
+      });
+      publish.mockRejectedValueOnce(new Error('outbox caído'));
+
+      await expect(
+        service.marcarComoListo(VIDEO_ID, validMetadata),
+      ).rejects.toThrow('outbox caído');
+    });
+
+    it('publica tags vacíos cuando la metadata no trae tags', async () => {
+      const { service, publish, tx } = createService({
         id: VIDEO_ID,
         status: 'borrador',
       });
@@ -114,9 +127,9 @@ describe('VideoStateService', () => {
       });
 
       expect(publish).toHaveBeenCalledWith(
-        'metadata.updated',
+        'm1.metadata.updated',
         expect.objectContaining({ tags: [] }),
-        { correlationId: undefined },
+        { correlationId: undefined, tx },
       );
     });
 

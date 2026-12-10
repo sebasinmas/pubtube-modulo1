@@ -1,9 +1,10 @@
 import '@dotenvx/dotenvx/config';
 
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { Ajv } from 'ajv';
 import { fileURLToPath } from 'node:url';
 import type { INestApplication } from '@nestjs/common';
-import { EventEmitter2 } from '@nestjs/event-emitter';
 import { CronExpression, SchedulerRegistry } from '@nestjs/schedule';
 import { Test } from '@nestjs/testing';
 import { eq, inArray } from 'drizzle-orm';
@@ -20,6 +21,12 @@ import {
   vi,
 } from 'vitest';
 import { AppModule } from '../../src/app.module.js';
+import { OutboxRepository } from '../../src/infrastructure/messaging/outbox.repository.js';
+import {
+  escucharEventos,
+  eventosDelOutbox,
+  type Escucha,
+} from './helpers/eventos.js';
 import * as schema from '../../src/db/schema.js';
 import type { EventEnvelope } from '../../src/infrastructure/messaging/event-envelope.js';
 import { YoutubeService } from '../../src/infrastructure/youtube/youtube.service.js';
@@ -129,7 +136,7 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
   let app: INestApplication;
   let pool: Pool;
   let db: NodePgDatabase<typeof schema>;
-  let emitter: EventEmitter2;
+  let escucha: Escucha;
   let worker: VideoWorkerService;
 
   // ───────────── Doble del cliente de YouTube (única dependencia mockeada) ─────────────
@@ -143,27 +150,6 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
   const verificarDisponibilidad =
     vi.fn<YoutubeService['verificarDisponibilidad']>(respuestaPorDefecto);
   const clienteYoutubeMock = { verificarDisponibilidad };
-
-  // ───────────── Captura de eventos de dominio ─────────────
-  const eventos: EnvelopeVideoPublicado[] = [];
-  const estadoEnBdAlRecibirEvento = new Map<
-    string,
-    EstadoVideo | 'inexistente'
-  >();
-  const registrarEvento = async (envelope: EnvelopeVideoPublicado) => {
-    eventos.push(envelope);
-    // Lee con el pool independiente: si el estado ya es 'publicado' aquí, el
-    // commit ocurrió ANTES de emitir el evento.
-    const fila = await obtenerVideo(envelope.payload.contentId);
-    estadoEnBdAlRecibirEvento.set(
-      envelope.payload.contentId,
-      fila?.status ?? 'inexistente',
-    );
-  };
-  // EventEmitter2.emitAsync espera la promesa que devuelva el listener.
-  const capturarEvento = (
-    envelope: EnvelopeVideoPublicado,
-  ): void | Promise<void> => registrarEvento(envelope);
 
   const videosCreados: string[] = [];
 
@@ -210,7 +196,10 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
     ).length;
 
   const eventosDe = (contentId: string) =>
-    eventos.filter((envelope) => envelope.payload.contentId === contentId);
+    eventosDelOutbox(db, {
+      contentId,
+      type: EVENTO_VIDEO_PUBLICADO,
+    }) as Promise<unknown> as Promise<EnvelopeVideoPublicado[]>;
 
   const ejecutarTick = () => worker.procesarVideosProgramados();
 
@@ -245,24 +234,16 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
     }
 
     worker = app.get(VideoWorkerService);
-    emitter = app.get(EventEmitter2, { strict: false });
-    // EventEmitter2.emitAsync espera la promesa del listener (ver capturarEvento).
-    // eslint-disable-next-line @typescript-eslint/no-misused-promises
-    emitter.on(EVENTO_VIDEO_PUBLICADO, capturarEvento);
+    escucha = await escucharEventos();
   }, 60_000);
 
   beforeEach(() => {
-    eventos.length = 0;
-    estadoEnBdAlRecibirEvento.clear();
     respuestasPorUrl.clear();
     verificarDisponibilidad.mockReset();
     verificarDisponibilidad.mockImplementation(respuestaPorDefecto);
   });
 
   afterAll(async () => {
-    // eslint-disable-next-line @typescript-eslint/no-misused-promises
-    emitter?.off(EVENTO_VIDEO_PUBLICADO, capturarEvento);
-
     if (db && videosCreados.length > 0) {
       await db
         .delete(schema.videos)
@@ -273,6 +254,7 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
       strict: false,
     });
     await app?.close();
+    await escucha?.cerrar();
     await dbApp?.$client?.end();
     await pool?.end();
   });
@@ -326,7 +308,7 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
 
       expect(consultasA(video.youtube_url)).toBe(0);
       expect(await estadoDe(video.id)).toBe('programado');
-      expect(eventosDe(video.id)).toHaveLength(0);
+      expect(await eventosDe(video.id)).toHaveLength(0);
     });
 
     it.each(['borrador', 'listo', 'publicado'] as const)(
@@ -339,7 +321,7 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
 
         expect(consultasA(video.youtube_url)).toBe(0);
         expect(await estadoDe(video.id)).toBe(status);
-        expect(eventosDe(video.id)).toHaveLength(0);
+        expect(await eventosDe(video.id)).toHaveLength(0);
       },
     );
 
@@ -372,7 +354,7 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
 
       expect(consultasA(null)).toBe(0);
       expect(await estadoDe(sinUrl.id)).toBe('programado');
-      expect(eventosDe(sinUrl.id)).toHaveLength(0);
+      expect(await eventosDe(sinUrl.id)).toHaveLength(0);
     });
   });
 
@@ -426,7 +408,7 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
         const fila = await obtenerVideo(video.id);
         expect(fila.status).toBe('programado');
         expect(fila.scheduled_at).toEqual(video.scheduled_at);
-        expect(eventosDe(video.id)).toHaveLength(0);
+        expect(await eventosDe(video.id)).toHaveLength(0);
       },
     );
   });
@@ -434,19 +416,19 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
   // ═════════════════════════════════════════════════════════════
   // 4. Transición atómica y evento de dominio
   // ═════════════════════════════════════════════════════════════
-  describe('4. Transición atómica y evento video.published', () => {
-    it('emite exactamente un video.published con envelope y payload válidos', async () => {
+  describe('4. Transición atómica y evento m1.video.published', () => {
+    it('emite exactamente un m1.video.published con envelope y payload válidos', async () => {
       const video = await crearVideo();
       respuestasPorUrl.set(video.youtube_url!, { status: 200 });
 
       await ejecutarTick();
 
-      const emitidos = eventosDe(video.id);
+      const emitidos = await eventosDe(video.id);
       expect(emitidos).toHaveLength(1);
       const [envelope] = emitidos;
 
       expect(envelope).toMatchObject({
-        type: 'video.published',
+        type: 'm1.video.published',
         version: 1,
         source: 'module1-content',
         payload: {
@@ -455,6 +437,12 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
           scheduledAt: video.scheduled_at!.toISOString(),
         },
       });
+      const validar = new Ajv().compile(
+        JSON.parse(
+          readFileSync('docs/contratos/video.published.schema.json', 'utf8'),
+        ) as object,
+      );
+      expect(validar(envelope)).toBe(true);
       expect(envelope.id).toMatch(UUID_V4);
       expect(envelope.correlationId).toMatch(UUID_V4);
       expect(envelope.causationId).toBe(envelope.correlationId);
@@ -473,8 +461,11 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
 
       await ejecutarTick();
 
-      expect(eventosDe(video.id)).toHaveLength(1);
-      expect(estadoEnBdAlRecibirEvento.get(video.id)).toBe('publicado');
+      expect(await eventosDe(video.id)).toHaveLength(1);
+      // Al llegar al consumidor, la transición ya está confirmada.
+      const [recibido] = await escucha.esperar(video.id);
+      expect(recibido.routingKey).toBe(EVENTO_VIDEO_PUBLICADO);
+      expect(await estadoDe(video.id)).toBe('publicado');
     });
 
     it('no emite evento cuando el video no se publica', async () => {
@@ -485,8 +476,8 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
 
       await ejecutarTick();
 
-      expect(eventosDe(procesandose.id)).toHaveLength(0);
-      expect(eventosDe(conErrorDeRed.id)).toHaveLength(0);
+      expect(await eventosDe(procesandose.id)).toHaveLength(0);
+      expect(await eventosDe(conErrorDeRed.id)).toHaveLength(0);
     });
 
     it('la transición es atómica (compare-and-swap): si el video sale de "programado" mientras se consulta YouTube, no se pisa ni se emite evento', async () => {
@@ -506,7 +497,7 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
       const fila = await obtenerVideo(video.id);
       expect(fila.status).toBe('listo');
       expect(fila.scheduled_at).toBeNull();
-      expect(eventosDe(video.id)).toHaveLength(0);
+      expect(await eventosDe(video.id)).toHaveLength(0);
     });
 
     it('dos ticks simultáneos publican el video una sola vez (un único evento)', async () => {
@@ -520,7 +511,7 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
       await Promise.all([ejecutarTick(), ejecutarTick()]);
 
       expect(await estadoDe(video.id)).toBe('publicado');
-      expect(eventosDe(video.id)).toHaveLength(1);
+      expect(await eventosDe(video.id)).toHaveLength(1);
     });
 
     it('es idempotente: un video ya publicado no se vuelve a consultar ni a notificar en ticks posteriores', async () => {
@@ -532,7 +523,7 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
       await ejecutarTick();
 
       expect(consultasA(video.youtube_url)).toBe(1);
-      expect(eventosDe(video.id)).toHaveLength(1);
+      expect(await eventosDe(video.id)).toHaveLength(1);
       expect(await estadoDe(video.id)).toBe('publicado');
     });
   });
@@ -559,7 +550,7 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
 
         expect(consultasA(video.youtube_url)).toBe(1);
         expect(await estadoDe(video.id)).toBe('programado');
-        expect(eventosDe(video.id)).toHaveLength(0);
+        expect(await eventosDe(video.id)).toHaveLength(0);
       },
     );
 
@@ -579,10 +570,10 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
       expect(await estadoDe(conErrorDeRed.id)).toBe('programado');
       expect(await estadoDe(procesandose.id)).toBe('programado');
       expect(await estadoDe(ultimo.id)).toBe('publicado');
-      expect(eventosDe(primero.id)).toHaveLength(1);
-      expect(eventosDe(ultimo.id)).toHaveLength(1);
-      expect(eventosDe(conErrorDeRed.id)).toHaveLength(0);
-      expect(eventosDe(procesandose.id)).toHaveLength(0);
+      expect(await eventosDe(primero.id)).toHaveLength(1);
+      expect(await eventosDe(ultimo.id)).toHaveLength(1);
+      expect(await eventosDe(conErrorDeRed.id)).toHaveLength(0);
+      expect(await eventosDe(procesandose.id)).toHaveLength(0);
     });
 
     it('reintenta en cada tick hasta que YouTube lo expone: error de red → aún procesándose → público', async () => {
@@ -596,37 +587,39 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
       respuestasPorUrl.set(url, { status: 404 });
       await ejecutarTick();
       expect(await estadoDe(video.id)).toBe('programado');
-      expect(eventosDe(video.id)).toHaveLength(0);
+      expect(await eventosDe(video.id)).toHaveLength(0);
 
       respuestasPorUrl.set(url, { status: 200 });
       await ejecutarTick();
       expect(await estadoDe(video.id)).toBe('publicado');
-      expect(eventosDe(video.id)).toHaveLength(1);
+      expect(await eventosDe(video.id)).toHaveLength(1);
 
       expect(consultasA(url)).toBe(3);
     });
 
-    it('si el consumidor del evento falla, la publicación ya confirmada se conserva y el lote continúa', async () => {
+    it('si no se puede registrar el evento, el video sigue programado, el lote continúa y se reintenta', async () => {
       const fallido = await crearVideo({ scheduledAt: hace(20) });
       const siguiente = await crearVideo({ scheduledAt: hace(10) });
       respuestasPorUrl.set(fallido.youtube_url!, { status: 200 });
       respuestasPorUrl.set(siguiente.youtube_url!, { status: 200 });
 
-      const consumidorCaido = (envelope: EnvelopeVideoPublicado) => {
-        if (envelope.payload.contentId === fallido.id) {
-          throw new Error('consumidor caído');
-        }
-      };
-      emitter.on(EVENTO_VIDEO_PUBLICADO, consumidorCaido);
+      const insertar = vi
+        .spyOn(app.get(OutboxRepository, { strict: false }), 'insertar')
+        .mockRejectedValueOnce(new Error('fallo del outbox'));
       try {
         await expect(ejecutarTick()).resolves.toBeUndefined();
       } finally {
-        emitter.off(EVENTO_VIDEO_PUBLICADO, consumidorCaido);
+        insertar.mockRestore();
       }
 
-      expect(await estadoDe(fallido.id)).toBe('publicado');
+      expect(await estadoDe(fallido.id)).toBe('programado');
+      expect(await eventosDe(fallido.id)).toHaveLength(0);
       expect(await estadoDe(siguiente.id)).toBe('publicado');
-      expect(eventosDe(siguiente.id)).toHaveLength(1);
+      expect(await eventosDe(siguiente.id)).toHaveLength(1);
+
+      await ejecutarTick();
+      expect(await estadoDe(fallido.id)).toBe('publicado');
+      expect(await eventosDe(fallido.id)).toHaveLength(1);
     });
   });
 });

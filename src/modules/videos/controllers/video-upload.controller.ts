@@ -288,7 +288,7 @@ export class VideoUploadController {
   @HttpCode(200)
   @ApiOperation({
     summary:
-      'Completar subida multipart, validar SHA-256 y emitir video.uploaded (US-A1/US-A5)',
+      'Completar subida multipart, validar SHA-256 y emitir m1.video.uploaded (US-A1/US-A5)',
   })
   @ApiHeader(CORRELATION_ID_HEADER)
   @ApiOkResponse({ type: CompleteUploadResponseDto })
@@ -409,9 +409,32 @@ export class VideoUploadController {
 
     let videoActualizado: VideoRow | null;
     try {
+      // El evento se registra en la misma transacción que el checksum: un
+      // reintento del cliente (que ya no publica) no puede perderlo.
       videoActualizado = await this.videoRepository.marcarComoSubido(
         sessionId,
         checksumSha256,
+        async (fila, tx) => {
+          await this.broker.publish(
+            'm1.video.uploaded',
+            {
+              // Campos del contrato docs/contratos/video.uploaded.schema.json.
+              contentId: fila.id,
+              checksum: checksumSha256,
+              storageUrl: this.minioService.obtenerStorageUrl(
+                this.bucketName,
+                fila.object_key,
+              ),
+              // Campos previos al contrato, conservados por compatibilidad:
+              // el esquema v1 admite propiedades adicionales.
+              sessionId,
+              sizeBytes: fila.size_bytes,
+              checksumSha256,
+              uploadedAt: new Date().toISOString(),
+            },
+            { correlationId: finalCorrelationId, tx },
+          );
+        },
       );
     } catch (error) {
       if (!(error instanceof ChecksumDuplicadoError)) throw error;
@@ -427,25 +450,6 @@ export class VideoUploadController {
       throw new NotFoundException('Sesión de subida no encontrada');
     }
 
-    await this.broker.publish(
-      'video.uploaded',
-      {
-        // Campos del contrato docs/contratos/video.uploaded.schema.json (v1).
-        contentId: videoActualizado.id,
-        checksum: checksumSha256,
-        storageUrl: this.minioService.obtenerStorageUrl(
-          this.bucketName,
-          videoActualizado.object_key,
-        ),
-        // Campos previos al contrato, conservados por compatibilidad: el
-        // esquema v1 admite propiedades adicionales.
-        sessionId,
-        sizeBytes: videoActualizado.size_bytes,
-        checksumSha256,
-        uploadedAt: new Date().toISOString(),
-      },
-      { correlationId: finalCorrelationId },
-    );
     this.logger.log(`Ensamblaje exitoso. [ContentID: ${videoActualizado.id}]`);
 
     return {
