@@ -1,5 +1,18 @@
 # Uso actual de mensajería en Módulo 1 y solicitud de feedback para integración real con RabbitMQ (Módulo 2)
 
+> [!IMPORTANT]
+> **Nota de estado (2026-12-10).** Este documento describe M1 **antes** de la integración con RabbitMQ y se conserva como la consulta original a M2. Lo implementado está en el [ADR 0003](../ADR/0003-outbox-en-publicadores.md) y en la sección "Eventos" del [README](../README.md).
+>
+> Siguen **sin confirmación de M2** (numeración de la sección 4):
+>
+> - **3:** red, vhost, usuario y permisos de M1. Se asume la red `pubtube-network` y el vhost `/`.
+> - **6:** las routing keys `m1.*` se adoptaron según la issue #22.
+> - **7:** la topología de M2 liga `q.m1.content` a `m3.publish.completed`, pero M1 solo publica.
+> - **9:** M2 guarda `correlationId` y `causationId` como UUID; M1 reenvía `x-correlation-id` sin validar su formato.
+> - **11 y 12:** formato de `storageUrl`, campos extra de `video.uploaded` (se mantienen) y si `metadata.updated` necesita `description` o `status`.
+> - **13:** si `video.published` es de M1 o de M3 (hoy se envía como `m1.video.published`) y si faltan eventos para miniaturas o `listo → programado`.
+> - **14:** reflejar el estado del broker en `/health` (no implementado).
+
 > **Para:** Equipo del **Módulo 2** (Broker RabbitMQ / Bus de Eventos)  
 > **De:** Equipo del **Módulo 1** (Gestión de Contenidos y Almacenamiento)  
 > **Objetivo:** Explicar cómo estamos simulando y usando hoy la mensajería en Módulo 1, detallar **todos los procesos de negocio que se ven afectados** al pasar a un RabbitMQ real y recolectar el **feedback técnico de Módulo 2** antes de implementar el cliente definitivo.
