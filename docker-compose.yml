@@ -14,6 +14,8 @@ services:
       dockerfile: Dockerfile
       target: production
     container_name: module1-content
+    # Node no debe ser PID 1: así termina en cuanto cierra la mensajería.
+    init: true
     restart: unless-stopped
     ports:
       - '${API_PORT:-8000}:8000'
@@ -30,6 +32,12 @@ services:
       AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
       AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
       MAX_THUMBNAIL_SIZE_BYTES: ${MAX_THUMBNAIL_SIZE_BYTES:-2097152}
+      RABBITMQ_HOST: ${RABBITMQ_DOCKER_HOST:-rabbitmq}
+      RABBITMQ_PORT: '5672'
+      RABBITMQ_VHOST: ${RABBITMQ_VHOST:-/}
+      RABBITMQ_USER: ${RABBITMQ_USER:?}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?}
+      RABBITMQ_EXCHANGE: ${RABBITMQ_EXCHANGE:-pubtube.events}
     depends_on:
       db:
         condition: service_healthy
@@ -117,6 +125,35 @@ services:
       - module1-net
 
   # ─────────────────────────────────────────────
+  # RabbitMQ local (solo con --profile broker)
+  # Doble del broker de M2 para desarrollo: sin colas ni bindings propios.
+  # La API no depende de él: sin broker, los eventos esperan en el outbox.
+  # ─────────────────────────────────────────────
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    container_name: module1-rabbitmq
+    profiles: ['broker']
+    restart: unless-stopped
+    # Nombre de nodo estable: los datos sobreviven a recrear el contenedor.
+    hostname: module1-rabbitmq
+    ports:
+      - '127.0.0.1:${RABBITMQ_PORT:-5672}:5672'
+      - '127.0.0.1:${RABBITMQ_UI_PORT:-15672}:15672'
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'check_port_connectivity']
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    networks:
+      - module1-net
+
+  # ─────────────────────────────────────────────
   # Aprovisionamiento de buckets (one-shot)
   # Imagen Alpine + curl + jq (scripts/garage-setup.Dockerfile), construida
   # una vez: no se instala nada en cada arranque.
@@ -149,6 +186,7 @@ services:
 volumes:
   pg_data:
   garage_data:
+  rabbitmq_data:
 
 networks:
   module1-net:

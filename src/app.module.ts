@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { HttpModule } from '@nestjs/axios';
+import { ConfigModule } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
 import { DatabaseModule } from './db/database.module.js';
 import { AuthModule } from './infrastructure/auth/auth.module.js';
@@ -12,6 +13,7 @@ import { VideoWorkerService } from './modules/videos/services/video-worker.servi
 import { VideoCleanupService } from './modules/videos/services/video-cleanup.service.js';
 import { ContentQueryService } from './modules/videos/services/content-query.service.js';
 import { MessageBrokerModule } from './infrastructure/messaging/message-broker.module.js';
+import { validarEntorno } from './infrastructure/messaging/rabbitmq.config.js';
 import { VideoUploadController } from './modules/videos/controllers/video-upload.controller.js';
 import { VideoMetadataController } from './modules/videos/controllers/video-metadata.controller.js';
 import { HealthController } from './health/health.controller.js';
@@ -20,6 +22,12 @@ import { VideoThumbnailController } from './modules/videos/controllers/video-thu
 
 @Module({
   imports: [
+    // El .env lo carga quien arranca el proceso (compose o --env-file).
+    ConfigModule.forRoot({
+      isGlobal: true,
+      ignoreEnvFile: true,
+      validate: validarEntorno,
+    }),
     ScheduleModule.forRoot(),
     HttpModule,
     MinioModule,

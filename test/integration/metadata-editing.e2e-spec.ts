@@ -3,26 +3,20 @@ import '@dotenvx/dotenvx/config';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
-import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test } from '@nestjs/testing';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { asc, eq, inArray } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { Pool } from 'pg';
 import request from 'supertest';
-import {
-  afterAll,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-  type MockInstance,
-} from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppModule } from '../../src/app.module.js';
+import {
+  escucharEventos,
+  eventosDelOutbox,
+  type Escucha,
+} from './helpers/eventos.js';
 import * as schema from '../../src/db/schema.js';
-import type { EventEnvelope } from '../../src/infrastructure/messaging/event-envelope.js';
 
 /**
  * US-A2 · Edición de metadatos — pruebas de integración E2E.
@@ -33,7 +27,7 @@ import type { EventEnvelope } from '../../src/infrastructure/messaging/event-env
  * modo que se lee lo realmente confirmado (commit) en PostgreSQL.
  */
 
-const EVENTO_METADATA_ACTUALIZADA = 'metadata.updated';
+const EVENTO_METADATA_ACTUALIZADA = 'm1.metadata.updated';
 const CLAVES_PAYLOAD_ESPERADAS = [
   'contentId',
   'tags',
@@ -50,8 +44,6 @@ interface MetadataPayload {
   tags?: string[];
   visibility: Visibilidad;
 }
-
-type EnvelopeMetadata = EventEnvelope<Record<string, unknown>>;
 
 const METADATA_V1: MetadataPayload = {
   title: 'Introducción a NestJS',
@@ -119,13 +111,8 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
   let app: INestApplication;
   let pool: Pool;
   let db: NodePgDatabase<typeof schema>;
-  let emitter: EventEmitter2;
-  let emitAsyncSpy: MockInstance<EventEmitter2['emitAsync']>;
+  let escucha: Escucha;
 
-  const eventosCapturados: EnvelopeMetadata[] = [];
-  const capturarEvento = (envelope: EnvelopeMetadata) => {
-    eventosCapturados.push(envelope);
-  };
   const videosCreados: string[] = [];
 
   /** Video "borrador" insertado directo con Drizzle (respeta la FK de metadata_versions). */
@@ -171,23 +158,17 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
       .orderBy(asc(schema.metadataVersions.version));
   }
 
-  function eventosMetadataActualizada() {
-    return eventosCapturados.filter(
-      (envelope) => envelope.type === EVENTO_METADATA_ACTUALIZADA,
-    );
-  }
-
-  function emisionesDeMetadataActualizada() {
-    return emitAsyncSpy.mock.calls.filter(
-      ([evento]) => evento === EVENTO_METADATA_ACTUALIZADA,
-    );
+  function eventosMetadataActualizada(videoId: string) {
+    return eventosDelOutbox(db, {
+      contentId: videoId,
+      type: EVENTO_METADATA_ACTUALIZADA,
+    });
   }
 
   /** Una petición rechazada (400) no debe persistir nada ni publicar eventos. */
   async function afirmarSinEfectosSecundarios(videoId: string) {
     expect(await obtenerVersiones(videoId)).toHaveLength(0);
-    expect(eventosMetadataActualizada()).toHaveLength(0);
-    expect(emisionesDeMetadataActualizada()).toHaveLength(0);
+    expect(await eventosMetadataActualizada(videoId)).toHaveLength(0);
   }
 
   // ───────────────────────── ciclo de vida ─────────────────────────
@@ -215,20 +196,10 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
     );
     await app.listen(0, '127.0.0.1');
 
-    emitter = app.get(EventEmitter2, { strict: false });
-    emitAsyncSpy = vi.spyOn(emitter, 'emitAsync');
-    emitter.on(EVENTO_METADATA_ACTUALIZADA, capturarEvento);
-  });
-
-  beforeEach(() => {
-    eventosCapturados.length = 0;
-    emitAsyncSpy.mockClear();
+    escucha = await escucharEventos();
   });
 
   afterAll(async () => {
-    emitter?.off(EVENTO_METADATA_ACTUALIZADA, capturarEvento);
-    emitAsyncSpy?.mockRestore();
-
     if (db && videosCreados.length > 0) {
       await db
         .delete(schema.videos)
@@ -239,6 +210,7 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
       strict: false,
     });
     await app?.close();
+    await escucha?.cerrar();
     await dbApp?.$client?.end();
     await pool?.end();
   });
@@ -498,43 +470,19 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
   // ═════════════════════════════════════════════════════════════
   // 4. Contrato de eventos de dominio
   // ═════════════════════════════════════════════════════════════
-  describe('4. Contrato de eventos · metadata.updated', () => {
-    it('publica metadata.updated en el EventEmitter2 con el payload exacto', async () => {
+  describe('4. Contrato de eventos · m1.metadata.updated', () => {
+    it('publica m1.metadata.updated en RabbitMQ con el payload exacto', async () => {
       const video = await crearVideoBorrador();
       const correlationId = randomUUID();
-      const versionPersistidaAlPublicar: number[] = [];
-      emitAsyncSpy.mockImplementationOnce(async (evento, ...valores) => {
-        const envelope = valores[0] as EnvelopeMetadata;
-        const filas = await db
-          .select({ version: schema.metadataVersions.version })
-          .from(schema.metadataVersions)
-          .where(
-            and(
-              eq(schema.metadataVersions.videoId, video.id),
-              eq(
-                schema.metadataVersions.version,
-                envelope.payload.version as number,
-              ),
-            ),
-          );
-        versionPersistidaAlPublicar.push(...filas.map((fila) => fila.version));
-        return EventEmitter2.prototype.emitAsync.call(
-          emitter,
-          evento,
-          ...valores,
-        );
-      });
 
       const respuesta = await putMetadata(video.id, METADATA_V1, correlationId);
       expect(respuesta.status).toBe(200);
 
-      expect(emisionesDeMetadataActualizada()).toHaveLength(1);
-      expect(emitAsyncSpy).toHaveBeenCalledWith(
-        EVENTO_METADATA_ACTUALIZADA,
-        expect.objectContaining({ type: EVENTO_METADATA_ACTUALIZADA }),
-      );
-      expect(eventosMetadataActualizada()).toHaveLength(1);
-      const [envelope] = eventosMetadataActualizada();
+      expect(await eventosMetadataActualizada(video.id)).toHaveLength(1);
+      const [{ routingKey, envelope }] = await escucha.esperar(video.id);
+      expect(routingKey).toBe(EVENTO_METADATA_ACTUALIZADA);
+      // Solo se publica lo ya confirmado: la versión existe al recibirlo.
+      expect(await obtenerVersiones(video.id)).toHaveLength(1);
 
       expect(Object.keys(envelope.payload).sort()).toEqual(
         CLAVES_PAYLOAD_ESPERADAS,
@@ -557,8 +505,6 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
       expect(new Date(envelope.timestamp).toISOString()).toBe(
         envelope.timestamp,
       );
-
-      expect(versionPersistidaAlPublicar).toEqual([1]);
     });
 
     it('cada PUT publica su propio evento con la version incrementada', async () => {
@@ -567,7 +513,7 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
       await putMetadata(video.id, METADATA_V1).expect(200);
       await putMetadata(video.id, METADATA_V2).expect(200);
 
-      const eventos = eventosMetadataActualizada();
+      const eventos = await eventosMetadataActualizada(video.id);
       expect(eventos).toHaveLength(2);
       expect(eventos.map((e) => e.payload.version)).toEqual([1, 2]);
       expect(eventos[1].payload).toStrictEqual({
@@ -592,7 +538,7 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
         visibility: 'unlisted',
       }).expect(200);
 
-      const [envelope] = eventosMetadataActualizada();
+      const [envelope] = await eventosMetadataActualizada(video.id);
       expect(Object.keys(envelope.payload).sort()).toEqual(
         CLAVES_PAYLOAD_ESPERADAS,
       );

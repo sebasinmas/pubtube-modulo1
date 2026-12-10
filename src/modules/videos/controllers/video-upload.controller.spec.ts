@@ -20,6 +20,7 @@ import type { MessageBrokerService } from '../../../infrastructure/messaging/mes
 import type { SessionValidator } from '../../../infrastructure/auth/session-validator.interface.js';
 import type { VideoRepository } from '../repository/video.repository.js';
 import type { VideoRow } from '../../../db/schema.js';
+import type { DrizzleTx } from '../../../db/types.js';
 import { ChecksumDuplicadoError } from '../video.errors.js';
 import type { CompleteUploadDto } from '../dto/complete-upload.dto.js';
 
@@ -35,6 +36,8 @@ vi.mock('node:crypto', async (importOriginal) => ({
 
 const SESSION_ID = '11111111-1111-4111-8111-111111111111';
 const BUCKET = 'videos';
+// Transacción opaca: solo se comprueba que llega al broker.
+const TX = {} as DrizzleTx;
 // Valor por defecto de MAX_UPLOAD_SIZE_BYTES (el test no define la variable).
 const MAX_UPLOAD_SIZE_BYTES = 2 * 1024 * 1024 * 1024;
 const OTHER_CONTENT_ID = '22222222-2222-4222-8222-222222222222';
@@ -161,9 +164,11 @@ describe('VideoUploadController', () => {
       eliminar: vi.fn<VideoRepository['eliminar']>().mockResolvedValue(),
       marcarComoSubido: vi
         .fn<VideoRepository['marcarComoSubido']>()
-        .mockImplementation((id, checksum) =>
-          Promise.resolve(videoRow({ id, checksum_sha256: checksum })),
-        ),
+        .mockImplementation(async (id, checksum, alActualizar) => {
+          const fila = videoRow({ id, checksum_sha256: checksum });
+          await alActualizar?.(fila, TX);
+          return fila;
+        }),
     };
     broker = {
       publish: vi.fn<MessageBrokerService['publish']>(),
@@ -463,7 +468,7 @@ describe('VideoUploadController', () => {
       expect(broker.publish).not.toHaveBeenCalled();
     });
 
-    it('ensambla, calcula el checksum, persiste y publica video.uploaded, en ese orden', async () => {
+    it('ensambla, calcula el checksum, persiste y publica m1.video.uploaded, en ese orden', async () => {
       const result = await controller.completeUpload(
         SESSION_ID,
         body,
@@ -487,9 +492,10 @@ describe('VideoUploadController', () => {
       expect(repository.marcarComoSubido).toHaveBeenCalledWith(
         SESSION_ID,
         CHECKSUM_CALCULADO,
+        expect.any(Function),
       );
       expect(broker.publish).toHaveBeenCalledWith(
-        'video.uploaded',
+        'm1.video.uploaded',
         {
           contentId: SESSION_ID,
           checksum: CHECKSUM_CALCULADO,
@@ -499,7 +505,7 @@ describe('VideoUploadController', () => {
           checksumSha256: CHECKSUM_CALCULADO,
           uploadedAt: expect.any(String) as string,
         },
-        { correlationId: 'corr-id' },
+        { correlationId: 'corr-id', tx: TX },
       );
 
       const order = [
@@ -511,13 +517,22 @@ describe('VideoUploadController', () => {
       expect(order).toEqual([...order].sort((a, b) => a - b));
     });
 
+    it('falla la petición si no se puede registrar el evento', async () => {
+      broker.publish.mockRejectedValueOnce(new Error('outbox caído'));
+
+      await expect(
+        controller.completeUpload(SESSION_ID, body, ''),
+      ).rejects.toThrow('outbox caído');
+      expect(repository.eliminar).not.toHaveBeenCalled();
+    });
+
     it('genera un correlationId si el header no viene', async () => {
       await controller.completeUpload(SESSION_ID, body, '');
 
       expect(broker.publish).toHaveBeenCalledWith(
-        'video.uploaded',
+        'm1.video.uploaded',
         expect.anything(),
-        { correlationId: GENERATED_UUID },
+        { correlationId: GENERATED_UUID, tx: TX },
       );
     });
 
@@ -606,7 +621,7 @@ describe('VideoUploadController', () => {
       expect(broker.publish).not.toHaveBeenCalled();
     });
 
-    it('el payload de video.uploaded cumple docs/contratos/video.uploaded.schema.json', async () => {
+    it('el payload de m1.video.uploaded cumple docs/contratos/video.uploaded.schema.json', async () => {
       const schema: object = JSON.parse(
         readFileSync('docs/contratos/video.uploaded.schema.json', 'utf8'),
       ) as object;
@@ -683,6 +698,7 @@ describe('VideoUploadController', () => {
         expect(repository.marcarComoSubido).toHaveBeenCalledWith(
           SESSION_ID,
           CHECKSUM_CALCULADO,
+          expect.any(Function),
         );
         expect(minio.eliminarObjeto).not.toHaveBeenCalled();
       });

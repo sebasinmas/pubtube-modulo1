@@ -4,12 +4,11 @@ import request from 'supertest';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
-import { EventEmitter2 } from '@nestjs/event-emitter';
 import { eq } from 'drizzle-orm';
 import { AppModule } from '../../src/app.module.js';
 import { videos } from '../../src/db/schema.js';
 import type { DrizzleDb } from '../../src/db/types.js';
-import type { EventEnvelope } from '../../src/infrastructure/messaging/event-envelope.js';
+import { escucharEventos, type Escucha } from './helpers/eventos.js';
 
 /*
   Integración real de US-A1: sin mocks. Levanta la app de Nest completa
@@ -23,29 +22,13 @@ import type { EventEnvelope } from '../../src/infrastructure/messaging/event-env
   Usa un buffer en memoria, no depende de YouTube ni de la red externa.
  */
 
-function esperarEvento<T = unknown>(
-  emitter: EventEmitter2,
-  eventType: string,
-  timeoutMs = 5000,
-): Promise<EventEnvelope<T>> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error(`Timeout esperando el evento "${eventType}"`)),
-      timeoutMs,
-    );
-    emitter.once(eventType, (envelope: EventEnvelope<T>) => {
-      clearTimeout(timer);
-      resolve(envelope);
-    });
-  });
-}
-
 describe('POST /api/content — flujo real de subida (US-A1)', () => {
   let app: INestApplication;
   let db: DrizzleDb;
-  let eventEmitter: EventEmitter2;
+  let escucha: Escucha;
 
   beforeAll(async () => {
+    escucha = await escucharEventos();
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -54,14 +37,14 @@ describe('POST /api/content — flujo real de subida (US-A1)', () => {
     await app.init();
 
     db = app.get('DATABASE_CONNECTION');
-    eventEmitter = app.get(EventEmitter2);
   }, 30_000);
 
   afterAll(async () => {
     await app?.close();
+    await escucha?.cerrar();
   });
 
-  it('sube un archivo de 1MB, lo persiste en "borrador" y publica video.uploaded con el envelope completo', async () => {
+  it('sube un archivo de 1MB, lo persiste en "borrador" y publica m1.video.uploaded en RabbitMQ con el envelope completo', async () => {
     // Bytes aleatorios: con el índice único de checksum (US-A5) un contenido
     // fijo daría 409 al re-ejecutar la suite contra la misma base.
     const contenidoFalso = randomBytes(1024 * 1024);
@@ -69,8 +52,6 @@ describe('POST /api/content — flujo real de subida (US-A1)', () => {
       .update(contenidoFalso)
       .digest('hex');
     const correlationId = randomUUID();
-
-    const eventoPromise = esperarEvento(eventEmitter, 'video.uploaded');
 
     const initRes = await request(app.getHttpServer())
       .post('/api/content/init')
@@ -106,9 +87,18 @@ describe('POST /api/content — flujo real de subida (US-A1)', () => {
     expect(completeRes.body.contentId).toBe(uploadSessionId);
     expect(completeRes.body.checksumSha256).toBe(checksumEsperado);
 
-    const envelope = await eventoPromise;
+    const [{ routingKey, properties, envelope }] =
+      await escucha.esperar(uploadSessionId);
+    expect(routingKey).toBe('m1.video.uploaded');
+    expect(properties).toMatchObject({
+      messageId: envelope.id,
+      correlationId,
+      deliveryMode: 2,
+      contentType: 'application/json',
+      headers: { 'x-correlation-id': correlationId },
+    });
     expect(envelope).toMatchObject({
-      type: 'video.uploaded',
+      type: 'm1.video.uploaded',
       version: 1,
       correlationId,
       source: 'module1-content',

@@ -27,7 +27,7 @@ export class VideoMetadataService {
 
   /**
    * Persiste una nueva versión de metadatos (auto-incremental por video) y
-   * emite el evento de dominio `metadata.updated`.
+   * registra el evento de dominio `m1.metadata.updated`.
    */
   async actualizarMetadatos(
     contentId: string,
@@ -78,20 +78,21 @@ export class VideoMetadataService {
         })
         .returning();
 
+      // Mismo commit: el evento existe si y solo si el cambio se persistió.
+      await this.broker.publish(
+        'm1.metadata.updated',
+        {
+          contentId,
+          version: fila.version,
+          title: fila.title,
+          tags: fila.tags ?? [],
+          visibility: fila.visibility,
+        },
+        { correlationId, tx },
+      );
+
       return fila;
     });
-
-    await this.broker.publish(
-      'metadata.updated',
-      {
-        contentId,
-        version: fila.version,
-        title: fila.title,
-        tags: fila.tags ?? [],
-        visibility: fila.visibility,
-      },
-      { correlationId },
-    );
 
     return {
       status: 200,

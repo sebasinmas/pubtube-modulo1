@@ -1,34 +1,40 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { EventEmitter2 } from '@nestjs/event-emitter';
+import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
 import { MessageBrokerService } from './message-broker.service.js';
-import type { EventEnvelope } from './event-envelope.js';
+import type { OutboxRelayService } from './outbox-relay.service.js';
+import type { OutboxRepository } from './outbox.repository.js';
+import type { RabbitmqPublisher } from './rabbitmq.publisher.js';
+import type { DrizzleTx } from '../../db/types.js';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 describe('MessageBrokerService', () => {
-  let emitter: EventEmitter2;
+  let insertar: Mock<OutboxRepository['insertar']>;
+  let despertar: Mock<OutboxRelayService['despertar']>;
+  let detener: Mock<OutboxRelayService['detener']>;
+  let cerrar: Mock<RabbitmqPublisher['cerrar']>;
   let broker: MessageBrokerService;
-  let received: EventEnvelope[];
 
   beforeEach(() => {
-    // EventEmitter2 real: se prueba el contrato publicado, no un mock.
-    emitter = new EventEmitter2();
-    broker = new MessageBrokerService(emitter);
-    received = [];
-    emitter.on('video.uploaded', (envelope: EventEnvelope) => {
-      received.push(envelope);
-    });
+    insertar = vi.fn<OutboxRepository['insertar']>().mockResolvedValue();
+    despertar = vi.fn<OutboxRelayService['despertar']>();
+    detener = vi.fn<OutboxRelayService['detener']>().mockResolvedValue();
+    cerrar = vi.fn<RabbitmqPublisher['cerrar']>().mockResolvedValue();
+    broker = new MessageBrokerService(
+      { insertar } as unknown as OutboxRepository,
+      { despertar, detener } as unknown as OutboxRelayService,
+      { cerrar } as unknown as RabbitmqPublisher,
+    );
   });
 
-  it('envuelve el payload en un EventEnvelope completo y lo emite', async () => {
-    const envelope = await broker.publish('video.uploaded', {
+  it('envuelve el payload en un EventEnvelope completo y lo registra en el outbox', async () => {
+    const envelope = await broker.publish('m1.video.uploaded', {
       contentId: 'c1',
     });
 
     expect(envelope).toEqual({
       id: expect.stringMatching(UUID_REGEX) as string,
-      type: 'video.uploaded',
+      type: 'm1.video.uploaded',
       version: 1,
       timestamp: expect.any(String) as string,
       correlationId: expect.stringMatching(UUID_REGEX) as string,
@@ -37,12 +43,23 @@ describe('MessageBrokerService', () => {
       payload: { contentId: 'c1' },
     });
     expect(new Date(envelope.timestamp).toISOString()).toBe(envelope.timestamp);
-    expect(received).toEqual([envelope]);
+    expect(insertar).toHaveBeenCalledExactlyOnceWith(envelope, undefined);
+    expect(despertar).toHaveBeenCalledOnce();
+  });
+
+  it('con transacción registra dentro de ella y no despierta al relay antes del commit', async () => {
+    const tx = {} as DrizzleTx;
+
+    const envelope = await broker.publish('m1.video.uploaded', {}, { tx });
+
+    expect(insertar).toHaveBeenCalledExactlyOnceWith(envelope, tx);
+    expect(despertar).not.toHaveBeenCalled();
+    expect(envelope).not.toHaveProperty('tx');
   });
 
   it('propaga el correlationId recibido y lo usa como causationId por defecto', async () => {
     const envelope = await broker.publish(
-      'video.uploaded',
+      'm1.video.uploaded',
       {},
       { correlationId: 'corr-1' },
     );
@@ -53,7 +70,7 @@ describe('MessageBrokerService', () => {
 
   it('respeta un causationId explícito', async () => {
     const envelope = await broker.publish(
-      'video.uploaded',
+      'm1.video.uploaded',
       {},
       { correlationId: 'corr-1', causationId: 'evt-0' },
     );
@@ -62,24 +79,31 @@ describe('MessageBrokerService', () => {
   });
 
   it('genera ids distintos para cada evento', async () => {
-    const a = await broker.publish('video.uploaded', {});
-    const b = await broker.publish('video.uploaded', {});
+    const a = await broker.publish('m1.video.uploaded', {});
+    const b = await broker.publish('m1.video.uploaded', {});
 
     expect(a.id).not.toBe(b.id);
     expect(a.correlationId).not.toBe(b.correlationId);
   });
 
-  it('espera a los listeners asíncronos antes de resolver', async () => {
-    let listenerDone = false;
-    // Listener async a propósito: se verifica que publish usa emitAsync.
-    // eslint-disable-next-line @typescript-eslint/no-misused-promises
-    emitter.on('metadata.updated', async () => {
-      await Promise.resolve();
-      listenerDone = true;
-    });
+  it('propaga el fallo del outbox: el evento no se da por aceptado', async () => {
+    insertar.mockRejectedValueOnce(new Error('BD caída'));
 
-    await broker.publish('metadata.updated', {});
+    await expect(broker.publish('m1.video.uploaded', {})).rejects.toThrow(
+      'BD caída',
+    );
+    expect(despertar).not.toHaveBeenCalled();
+  });
 
-    expect(listenerDone).toBe(true);
+  it('al cerrar detiene el relay antes de cerrar la conexión y rechaza publicaciones nuevas', async () => {
+    await broker.onApplicationShutdown();
+
+    expect(detener.mock.invocationCallOrder[0]).toBeLessThan(
+      cerrar.mock.invocationCallOrder[0],
+    );
+    await expect(broker.publish('m1.video.uploaded', {})).rejects.toThrow(
+      'cerrando',
+    );
+    expect(insertar).not.toHaveBeenCalled();
   });
 });
