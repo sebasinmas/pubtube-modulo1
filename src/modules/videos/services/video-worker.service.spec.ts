@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { VideoRow } from '../../../db/schema.js';
+import type { DrizzleTx } from '../../../db/types.js';
 import type { MessageBrokerService } from '../../../infrastructure/messaging/message-broker.service.js';
 import type { YoutubeService } from '../../../infrastructure/youtube/youtube.service.js';
 import type { VideoRepository } from '../repository/video.repository.js';
@@ -7,6 +8,9 @@ import {
   EVENTO_VIDEO_PUBLICADO,
   VideoWorkerService,
 } from './video-worker.service.js';
+
+// Transacción opaca: solo se comprueba que llega al broker.
+const TX = {} as DrizzleTx;
 
 function scheduledVideo(
   id: string,
@@ -49,13 +53,13 @@ function crearWorker(escenario: Escenario = {}) {
   );
   const actualizarEstadoSiCoincide = vi.fn<
     VideoRepository['actualizarEstadoSiCoincide']
-  >((id) => {
+  >(async (id, _esperado, _nuevo, alActualizar) => {
     const resultado = escenario.transicion
       ? escenario.transicion(id)
       : { ...scheduledVideo(id), status: 'publicado' as const };
-    return resultado instanceof Error
-      ? Promise.reject(resultado)
-      : Promise.resolve(resultado);
+    if (resultado instanceof Error) throw resultado;
+    if (resultado) await alActualizar?.(resultado, TX);
+    return resultado;
   });
   const verificar =
     escenario.verificar ??
@@ -98,7 +102,7 @@ const respondWith = (status: number) =>
     .mockResolvedValue({ status });
 
 describe('VideoWorkerService.procesarVideosProgramados (programado → publicado)', () => {
-  it('publica con CAS programado→publicado y emite video.published cuando YouTube responde 200', async () => {
+  it('publica con CAS programado→publicado y emite m1.video.published cuando YouTube responde 200', async () => {
     const { worker, verificar, actualizarEstadoSiCoincide, publicar } =
       crearWorker({ pendientes: [scheduledVideo('v1')] });
 
@@ -109,6 +113,7 @@ describe('VideoWorkerService.procesarVideosProgramados (programado → publicado
       'v1',
       'programado',
       'publicado',
+      expect.any(Function),
     );
     expect(publicar).toHaveBeenCalledExactlyOnceWith(
       EVENTO_VIDEO_PUBLICADO,
@@ -117,7 +122,7 @@ describe('VideoWorkerService.procesarVideosProgramados (programado → publicado
         youtubeUrl: 'https://youtube.com/watch?v=v1',
         scheduledAt: '2026-10-01T10:00:00.000Z',
       }),
-      { correlationId: expect.any(String) as string },
+      { correlationId: expect.any(String) as string, tx: TX },
     );
   });
 
@@ -192,7 +197,7 @@ describe('VideoWorkerService.procesarVideosProgramados (programado → publicado
   it('un fallo al escribir en BD o al emitir el evento no corta el lote', async () => {
     const publicar = vi
       .fn<MessageBrokerService['publish']>()
-      .mockRejectedValueOnce(new Error('consumidor caído'));
+      .mockRejectedValueOnce(new Error('outbox caído'));
     const { worker, actualizarEstadoSiCoincide } = crearWorker({
       pendientes: [scheduledVideo('v1'), scheduledVideo('v2')],
       publicar,

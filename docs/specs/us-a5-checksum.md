@@ -8,7 +8,7 @@ Estado: **implementada en `feat/us-a5-checksum`**. Unitarios, integración, `val
 - Carga (US-A1): `VideoUploadController` en `/api/content`, sin DTOs ni `ValidationPipe`.
 - El SHA-256 ya se calculaba por stream desde Garage al completar (sin usar el ETag), pero no se comparaba con nada y no había unicidad.
 - `videos.checksum_sha256` ya existía, nullable y sin índice.
-- `video.uploaded` **no cumplía** `docs/contratos/video.uploaded.schema.json`: le faltaban `checksum` y `storageUrl`.
+- `m1.video.uploaded` **no cumplía** `docs/contratos/video.uploaded.schema.json`: le faltaban `checksum` y `storageUrl`.
 - No existía `@nestjs/swagger`.
 - El enum `video_status` no tiene un estado "fallido".
 
@@ -35,7 +35,7 @@ Estado: **implementada en `feat/us-a5-checksum`**. Unitarios, integración, `val
 ## 3. Diseño
 
 - **init**: se valida el formato (`/^[0-9a-f]{64}$/i`, si no → 400) y se normaliza a minúsculas. Si existe `checksum_sha256` igual → 409 `DUPLICATE_CONTENT` **antes** de `CreateMultipartUpload`. Se guarda en `checksum_declarado`.
-- **complete**: `CompleteMultipartUpload` → SHA-256 por stream (`GetObject`) → si hay declarado y difiere: se borran objeto y fila y se responde 422 `INTEGRITY_CHECK_FAILED` (`expected`, `actual`). Después `UPDATE checksum_sha256`: el índice único es la garantía final. `VideoRepository` detecta `23505` sobre `videos_checksum_sha256_unique` (también cuando viene envuelto en `DrizzleQueryError.cause`) y lanza `ChecksumDuplicadoError(existingContentId)`. El controlador borra el objeto y la fila y responde 409. `video.uploaded` se publica **solo** después de persistir.
+- **complete**: `CompleteMultipartUpload` → SHA-256 por stream (`GetObject`) → si hay declarado y difiere: se borran objeto y fila y se responde 422 `INTEGRITY_CHECK_FAILED` (`expected`, `actual`). Después `UPDATE checksum_sha256`: el índice único es la garantía final. `VideoRepository` detecta `23505` sobre `videos_checksum_sha256_unique` (también cuando viene envuelto en `DrizzleQueryError.cause`) y lanza `ChecksumDuplicadoError(existingContentId)`. El controlador borra el objeto y la fila y responde 409. `m1.video.uploaded` se publica **solo** después de persistir.
 - El índice único admite NULL, así que los borradores sin completar no colisionan entre sí. Por eso dos cargas concurrentes pasan el `init`, y la segunda que completa recibe 409.
 
 ### 3.1 Manejo de la respuesta 409 (tarjeta US-A5, 1 SP — lado backend)

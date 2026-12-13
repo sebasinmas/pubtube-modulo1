@@ -122,7 +122,7 @@ export class VideoMetadataController {
     );
   }
 
-  /** PUT que genera una nueva versión de metadatos y emite metadata.updated. */
+  /** PUT que genera una nueva versión de metadatos y emite m1.metadata.updated. */
   @Put(':contentId/metadata')
   @HttpCode(200)
   @ApiOperation({

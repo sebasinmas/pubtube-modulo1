@@ -3,7 +3,6 @@ import '@dotenvx/dotenvx/config';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { INestApplication } from '@nestjs/common';
-import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test } from '@nestjs/testing';
 import { count, eq, inArray } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
@@ -21,6 +20,7 @@ import {
   type MockInstance,
 } from 'vitest';
 import { AppModule } from '../../src/app.module.js';
+import { MessageBrokerService } from '../../src/infrastructure/messaging/message-broker.service.js';
 import * as schema from '../../src/db/schema.js';
 import type { VideoStatusValue } from '../../src/db/schema.js';
 
@@ -127,7 +127,7 @@ describe('US-A6 · Catálogo de contenidos (E2E con PostgreSQL real)', () => {
   let app: INestApplication;
   let pool: Pool;
   let db: NodePgDatabase<typeof schema>;
-  let emitAsyncSpy: MockInstance<EventEmitter2['emitAsync']>;
+  let publishSpy: MockInstance<MessageBrokerService['publish']>;
 
   const videosCreados: string[] = [];
   /** Sembrados ordenados como los devuelve el catálogo (más reciente primero). */
@@ -231,18 +231,18 @@ describe('US-A6 · Catálogo de contenidos (E2E con PostgreSQL real)', () => {
     app = moduleRef.createNestApplication();
     await app.listen(0, '127.0.0.1');
 
-    emitAsyncSpy = vi.spyOn(
-      app.get(EventEmitter2, { strict: false }),
-      'emitAsync',
+    publishSpy = vi.spyOn(
+      app.get(MessageBrokerService, { strict: false }),
+      'publish',
     );
   });
 
   beforeEach(() => {
-    emitAsyncSpy.mockClear();
+    publishSpy.mockClear();
   });
 
   afterAll(async () => {
-    emitAsyncSpy?.mockRestore();
+    publishSpy?.mockRestore();
 
     if (db && videosCreados.length > 0) {
       await db
@@ -300,7 +300,7 @@ describe('US-A6 · Catálogo de contenidos (E2E con PostgreSQL real)', () => {
       await catalogo();
       await catalogo({ status: 'borrador', size: '2' });
 
-      expect(emitAsyncSpy).not.toHaveBeenCalled();
+      expect(publishSpy).not.toHaveBeenCalled();
       expect(await contarPorEstado('borrador')).toBe(
         lineaBase.borrador + SEMBRADOS_POR_ESTADO.borrador,
       );

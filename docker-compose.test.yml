@@ -29,6 +29,29 @@ services:
       - module1-test-net
 
   # ─────────────────────────────────────────────
+  # Broker de Prueba – RabbitMQ (tmpfs)
+  # ─────────────────────────────────────────────
+  rabbitmq-test:
+    image: rabbitmq:4-management-alpine
+    container_name: module1-rabbitmq-test
+    restart: 'no'
+    ports:
+      - '127.0.0.1:${RABBITMQ_PORT:?}:5672'
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?}
+    tmpfs:
+      - /var/lib/rabbitmq:rw,size=256m
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'check_port_connectivity']
+      interval: 3s
+      timeout: 10s
+      retries: 20
+      start_period: 10s
+    networks:
+      - module1-test-net
+
+  # ─────────────────────────────────────────────
   # Almacenamiento de Objetos de Prueba – Garage (tmpfs)
   # ─────────────────────────────────────────────
   garage-test:

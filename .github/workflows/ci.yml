@@ -164,7 +164,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # La API exige configuración de RabbitMQ para arrancar; aquí no hay
+          # broker, así que los valores son desechables.
           docker run --detach \
+            --env RABBITMQ_HOST=rabbitmq-ausente \
+            --env RABBITMQ_USER=ci \
+            --env "RABBITMQ_PASSWORD=$(openssl rand -hex 16)" \
             --name module-under-test \
             --network module-gateway-integration \
             --network-alias module-under-test \

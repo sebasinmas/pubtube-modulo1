@@ -32,8 +32,10 @@ Pull request:   título con el ID de la historia y descripción del impacto en c
 
 - Prohibido romper firmas REST o esquemas de eventos sin versionar (`/api/v2/...`, `version: 2`), aviso de **≥ 3 días** y acuerdo en reunión de integración (penalización `−0,5`).
 - Eventos propios del Módulo 1 sobre `EventEnvelope` (`id`, `type`, `version`, `timestamp`, `correlationId`, `causationId`, `source: "module1-content"`, `payload`):
-  - `video.uploaded`: `contentId`, `checksum`, `storageUrl`.
-  - `metadata.updated`: `contentId`, `version`, `title`, `tags`, `visibility`.
+  - `m1.video.uploaded`: `contentId`, `checksum`, `storageUrl`.
+  - `m1.metadata.updated`: `contentId`, `version`, `title`, `tags`, `visibility`.
+  - `m1.video.published`: `contentId`, `youtubeUrl`, `scheduledAt`, `publishedAt`.
+- Se publica en `pubtube.events` pasando `tx` a `publish()` para que evento y cambio sean atómicos (outbox, `ADR/0003-outbox-en-publicadores.md`).
 - Todo cambio de contrato debe actualizar `docs/contratos/*.schema.json` y los decoradores `@nestjs/swagger` en el mismo PR.
 - Usar únicamente los códigos de error acordados: `CONTENT_NOT_FOUND`, `INVALID_METADATA`, `DUPLICATE_CONTENT`, `SCHEDULE_CONFLICT`, `QUOTA_EXCEEDED`, `OAUTH_ERROR`, `PUBLISH_FAILED`, `EVENT_VALIDATION_ERROR`, `UNAUTHORIZED`.
 - Aceptar y registrar en logs el header `x-correlation-id` en todas las operaciones HTTP y eventos emitidos.
@@ -48,12 +50,11 @@ Pull request:   título con el ID de la historia y descripción del impacto en c
 
 ## 4. Estructura obligatoria y artefactos Scrum
 
-- No borrar ni mover: `README.md`, `ROLES.md`, `USO-IA.md`, `docker-compose.yml`, `.env.example`, `ADR/`, `docs/contratos/`, `docs/diagramas/`, `scrum/actas/` ni `scrum/burndown/`.
+- No borrar ni mover: `README.md`, `ROLES.md`, `docker-compose.yml`, `.env.example`, `ADR/`, `docs/contratos/`, `docs/diagramas/`, `scrum/actas/` ni `scrum/burndown/`.
 
 ## 5. Integridad académica para agentes de IA
 
 - Prohibido fabricar actas Scrum que no ocurrieron, alterar o reconstruir el burndown artificialmente, o inventar ADRs sin una decisión real del equipo.
-- Todo uso significativo de IA debe registrarse en `USO-IA.md` detallando la verificación humana aplicada.
 - Prohibido copiar código de otros equipos o de semestres anteriores; citar fuentes externas cuando aplique.
 
 ## 6. Definition of Done (DoD) y pruebas

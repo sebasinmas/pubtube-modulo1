@@ -2,12 +2,13 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { randomUUID } from 'node:crypto';
 import type { VideoRow } from '../../../db/schema.js';
+import type { DrizzleTx } from '../../../db/types.js';
 import { MessageBrokerService } from '../../../infrastructure/messaging/message-broker.service.js';
 import { YoutubeService } from '../../../infrastructure/youtube/youtube.service.js';
 import { VideoRepository } from '../repository/video.repository.js';
 
 export const CRON_PUBLICACION_PROGRAMADA = 'publicar-videos-programados';
-export const EVENTO_VIDEO_PUBLICADO = 'video.published';
+export const EVENTO_VIDEO_PUBLICADO = 'm1.video.published';
 
 @Injectable()
 export class VideoWorkerService {
@@ -55,7 +56,7 @@ export class VideoWorkerService {
   }
 
   /*
-    Aísla cada video: ningún fallo individual (red, BD, listener del evento)
+    Aísla cada video: ningún fallo individual (red, BD, registro del evento)
     corta el lote. Si no se publica, el video sigue en "programado" y el
     siguiente tick lo reintenta.
   */
@@ -87,6 +88,7 @@ export class VideoWorkerService {
         video.id,
         'programado',
         'publicado',
+        (fila, tx) => this.emitirVideoPublicado(fila, correlationId, tx),
       );
       if (!publicado) {
         this.logger.warn(
@@ -95,8 +97,6 @@ export class VideoWorkerService {
         return;
       }
       this.logger.log(`Video ${video.id} publicado con éxito.`);
-
-      await this.emitirVideoPublicado(publicado, correlationId);
     } catch (error) {
       this.logger.error(
         `Error procesando el video ${video.id}`,
@@ -105,12 +105,12 @@ export class VideoWorkerService {
     }
   }
 
-  // El evento se emite DESPUÉS del commit: los consumidores ven siempre el
-  // estado ya persistido. Si el broker falla, la BD sigue siendo la fuente de
-  // verdad (ver recomendación de outbox transaccional en la auditoría).
+  // Se registra junto a la transición (outbox) y se envía tras el commit. Si
+  // el registro falla, el video sigue "programado" y se reintenta.
   private async emitirVideoPublicado(
     video: VideoRow,
     correlationId: string,
+    tx: DrizzleTx,
   ): Promise<void> {
     await this.broker.publish(
       EVENTO_VIDEO_PUBLICADO,
@@ -120,7 +120,7 @@ export class VideoWorkerService {
         scheduledAt: video.scheduled_at?.toISOString() ?? null,
         publishedAt: new Date().toISOString(),
       },
-      { correlationId },
+      { correlationId, tx },
     );
   }
 }

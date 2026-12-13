@@ -70,19 +70,20 @@ export class VideoStateService {
         tags: metadata.tags ?? null,
         visibility: metadata.visibility as 'public' | 'private' | 'unlisted',
       });
-    });
 
-    await this.broker.publish(
-      'metadata.updated',
-      {
-        contentId,
-        version: 1,
-        title: metadata.title,
-        tags: metadata.tags || [],
-        visibility: metadata.visibility,
-      },
-      { correlationId },
-    );
+      // Mismo commit: el evento existe si y solo si el cambio se persistió.
+      await this.broker.publish(
+        'm1.metadata.updated',
+        {
+          contentId,
+          version: 1,
+          title: metadata.title,
+          tags: metadata.tags || [],
+          visibility: metadata.visibility,
+        },
+        { correlationId, tx },
+      );
+    });
 
     return {
       contentId,

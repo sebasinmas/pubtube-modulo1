@@ -7,6 +7,8 @@ const logger = new Logger('Bootstrap');
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+  // SIGTERM/SIGINT: drena la mensajería antes de salir.
+  app.enableShutdownHooks();
 
   // Habilita la validación declarativa de los DTOs (class-validator) y
   // excluye propiedades no declaradas en ellos (US-A2).

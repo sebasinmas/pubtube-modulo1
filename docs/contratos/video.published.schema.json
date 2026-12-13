@@ -1,0 +1,59 @@
+{
+  "title": "VideoPublishedEvent",
+  "description": "Evento emitido cuando un video programado pasa a publicado.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Identificador unico del evento."
+    },
+    "type": {
+      "type": "string",
+      "const": "m1.video.published",
+      "description": "Routing key / tipo de evento."
+    },
+    "version": {
+      "type": "integer",
+      "description": "Versión del esquema del payload."
+    },
+    "timestamp": {
+      "type": "string",
+      "description": "Momento de emisión del evento."
+    },
+    "correlationId": {
+      "type": "string",
+      "description": "Agrupa todos los eventos de un mismo flujo."
+    },
+    "causationId": {
+      "type": "string",
+      "description": "Evento que causó este evento."
+    },
+    "source": {
+      "type": "string",
+      "description": "Módulo emisor."
+    },
+    "payload": {
+      "type": "object",
+      "properties": {
+        "contentId": {
+          "type": "string",
+          "description": "ID único del contenido."
+        },
+        "youtubeUrl": {
+          "type": "string",
+          "description": "URL del video en YouTube."
+        },
+        "scheduledAt": {
+          "type": ["string", "null"],
+          "description": "Fecha programada de publicación."
+        },
+        "publishedAt": {
+          "type": "string",
+          "description": "Momento en que pasó a publicado."
+        }
+      },
+      "required": ["contentId", "youtubeUrl", "scheduledAt", "publishedAt"]
+    }
+  },
+  "required": ["id", "type", "version", "timestamp", "correlationId", "causationId", "source", "payload"]
+}

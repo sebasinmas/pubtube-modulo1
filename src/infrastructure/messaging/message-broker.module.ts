@@ -1,11 +1,24 @@
 import { Module } from '@nestjs/common';
-import { EventEmitterModule } from '@nestjs/event-emitter';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { DatabaseModule } from '../../db/database.module.js';
 import { MessageBrokerService } from './message-broker.service.js';
+import { OutboxRelayService } from './outbox-relay.service.js';
+import { OutboxRepository } from './outbox.repository.js';
+import { construirRabbitmqConfig } from './rabbitmq.config.js';
+import { RabbitmqPublisher } from './rabbitmq.publisher.js';
 
 // Se expone MessageBroker con el token MESSAGE_BROKER
 @Module({
-  imports: [EventEmitterModule.forRoot()],
+  imports: [ConfigModule, DatabaseModule],
   providers: [
+    {
+      provide: 'RABBITMQ_CONFIG',
+      inject: [ConfigService],
+      useFactory: construirRabbitmqConfig,
+    },
+    OutboxRepository,
+    RabbitmqPublisher,
+    OutboxRelayService,
     MessageBrokerService,
     { provide: 'MESSAGE_BROKER', useExisting: MessageBrokerService },
   ],

@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { DrizzleQueryError } from 'drizzle-orm';
-import { VideoRepository } from './video.repository.js';
+import {
+  VideoRepository,
+  type EnMismaTransaccion,
+} from './video.repository.js';
 import { ChecksumDuplicadoError } from '../video.errors.js';
 import type { DrizzleDb } from '../../../db/types.js';
 
@@ -20,6 +23,7 @@ function violacionDeUnicidad(constraint: string): DrizzleQueryError {
   Doble mínimo del query builder de Drizzle: solo las cadenas que usa
   marcarComoSubido (update→set→where→returning), buscarPorChecksum
   (select→from→where→limit) y eliminarAbandonados (delete→where→returning).
+  La "transacción" ejecuta el callback sobre el mismo doble.
 */
 function crearDb() {
   const returning = vi.fn<() => Promise<unknown[]>>();
@@ -28,6 +32,7 @@ function crearDb() {
     update: () => ({ set: () => ({ where: () => ({ returning }) }) }),
     select: () => ({ from: () => ({ where: () => ({ limit }) }) }),
     delete: () => ({ where: () => ({ returning }) }),
+    transaction: <T>(trabajo: (tx: unknown) => Promise<T>) => trabajo(db),
   };
   return { db: db as unknown as DrizzleDb, returning, limit };
 }
@@ -84,6 +89,52 @@ describe('VideoRepository.marcarComoSubido', () => {
       repository.marcarComoSubido(SESSION_ID, CHECKSUM),
     ).rejects.toBe(original);
     expect(fake.limit).not.toHaveBeenCalled();
+  });
+});
+
+describe('VideoRepository: trabajo en la misma transacción', () => {
+  it('ejecuta el callback con la fila actualizada y la transacción', async () => {
+    const fake = crearDb();
+    fake.returning.mockResolvedValueOnce([{ id: SESSION_ID }]);
+    const alActualizar = vi.fn<EnMismaTransaccion>().mockResolvedValue();
+
+    await new VideoRepository(fake.db).marcarComoSubido(
+      SESSION_ID,
+      CHECKSUM,
+      alActualizar,
+    );
+
+    expect(alActualizar).toHaveBeenCalledExactlyOnceWith(
+      { id: SESSION_ID },
+      fake.db,
+    );
+  });
+
+  it('no lo ejecuta si ninguna fila cumplía la condición', async () => {
+    const fake = crearDb();
+    fake.returning.mockResolvedValueOnce([]);
+    const alActualizar = vi.fn<EnMismaTransaccion>();
+
+    await expect(
+      new VideoRepository(fake.db).actualizarEstadoSiCoincide(
+        SESSION_ID,
+        'programado',
+        'publicado',
+        alActualizar,
+      ),
+    ).resolves.toBeNull();
+    expect(alActualizar).not.toHaveBeenCalled();
+  });
+
+  it('propaga su error para que la transacción se revierta', async () => {
+    const fake = crearDb();
+    fake.returning.mockResolvedValueOnce([{ id: SESSION_ID }]);
+
+    await expect(
+      new VideoRepository(fake.db).marcarComoSubido(SESSION_ID, CHECKSUM, () =>
+        Promise.reject(new Error('outbox caído')),
+      ),
+    ).rejects.toThrow('outbox caído');
   });
 });
 

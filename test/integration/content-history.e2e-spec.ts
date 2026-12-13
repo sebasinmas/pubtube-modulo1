@@ -3,7 +3,6 @@ import '@dotenvx/dotenvx/config';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
-import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Test } from '@nestjs/testing';
 import { asc, eq, inArray } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
@@ -23,6 +22,7 @@ import {
 import { AppModule } from '../../src/app.module.js';
 import * as schema from '../../src/db/schema.js';
 import type { VideoStatusValue } from '../../src/db/schema.js';
+import { MessageBrokerService } from '../../src/infrastructure/messaging/message-broker.service.js';
 
 /**
  * US-A2.5 · API de Consulta de Historial y Estado Actual — pruebas E2E.
@@ -137,7 +137,7 @@ describe('US-A2.5 · Consulta de Historial y Estado Actual (E2E con PostgreSQL r
   let app: INestApplication;
   let pool: Pool;
   let db: NodePgDatabase<typeof schema>;
-  let emitAsyncSpy: MockInstance<EventEmitter2['emitAsync']>;
+  let publishSpy: MockInstance<MessageBrokerService['publish']>;
 
   const videosCreados: string[] = [];
 
@@ -211,18 +211,18 @@ describe('US-A2.5 · Consulta de Historial y Estado Actual (E2E con PostgreSQL r
     );
     await app.listen(0, '127.0.0.1');
 
-    emitAsyncSpy = vi.spyOn(
-      app.get(EventEmitter2, { strict: false }),
-      'emitAsync',
+    publishSpy = vi.spyOn(
+      app.get(MessageBrokerService, { strict: false }),
+      'publish',
     );
   });
 
   beforeEach(() => {
-    emitAsyncSpy.mockClear();
+    publishSpy.mockClear();
   });
 
   afterAll(async () => {
-    emitAsyncSpy?.mockRestore();
+    publishSpy?.mockRestore();
 
     if (db && videosCreados.length > 0) {
       await db
@@ -393,13 +393,13 @@ describe('US-A2.5 · Consulta de Historial y Estado Actual (E2E con PostgreSQL r
     it('no publica eventos de dominio, acepta x-correlation-id y no muta la base de datos', async () => {
       const video = await crearVideoConEstado('borrador');
       await putMetadata(video.id, METADATA_V1).expect(200);
-      emitAsyncSpy.mockClear();
+      publishSpy.mockClear();
 
       const correlationId = randomUUID();
       const respuesta = await getHistorial(video.id, correlationId);
 
       expect(respuesta.status).toBe(200);
-      expect(emitAsyncSpy).not.toHaveBeenCalled();
+      expect(publishSpy).not.toHaveBeenCalled();
       expect(await obtenerVersionesEnBd(video.id)).toHaveLength(1);
     });
 

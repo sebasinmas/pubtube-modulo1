@@ -5,13 +5,19 @@ import {
   type VideoRow,
   type VideoStatusValue,
 } from '../../../db/schema.js';
-import type { DrizzleDb } from '../../../db/types.js';
+import type { DrizzleDb, DrizzleTx } from '../../../db/types.js';
 import {
   ChecksumDuplicadoError,
   esViolacionDeUnicidad,
 } from '../video.errors.js';
 
 const CHECKSUM_UNIQUE_INDEX = 'videos_checksum_sha256_unique';
+
+/** Trabajo que debe confirmarse junto con la actualización de la fila. */
+export type EnMismaTransaccion = (
+  fila: VideoRow,
+  tx: DrizzleTx,
+) => Promise<void>;
 
 export interface CrearBorradorInput {
   id: string;
@@ -68,15 +74,20 @@ export class VideoRepository {
   async marcarComoSubido(
     id: string,
     checksumSha256: string,
+    alActualizar?: EnMismaTransaccion,
   ): Promise<VideoRow | null> {
     try {
-      const [row] = await this.db
-        .update(videos)
-        .set({ status: 'borrador', checksum_sha256: checksumSha256 })
-        .where(eq(videos.id, id))
-        .returning();
-      return row ?? null;
+      return await this.db.transaction(async (tx) => {
+        const [row] = await tx
+          .update(videos)
+          .set({ status: 'borrador', checksum_sha256: checksumSha256 })
+          .where(eq(videos.id, id))
+          .returning();
+        if (row) await alActualizar?.(row, tx);
+        return row ?? null;
+      });
     } catch (error) {
+      // Fuera de la transacción: no retiene una conexión mientras consulta.
       if (!esViolacionDeUnicidad(error, CHECKSUM_UNIQUE_INDEX)) throw error;
 
       const existente = await this.buscarPorChecksum(checksumSha256);
@@ -138,12 +149,16 @@ export class VideoRepository {
     id: string,
     estadoEsperado: VideoStatusValue,
     nuevoEstado: VideoStatusValue,
+    alActualizar?: EnMismaTransaccion,
   ): Promise<VideoRow | null> {
-    const [row] = await this.db
-      .update(videos)
-      .set({ status: nuevoEstado })
-      .where(and(eq(videos.id, id), eq(videos.status, estadoEsperado)))
-      .returning();
-    return row ?? null;
+    return this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(videos)
+        .set({ status: nuevoEstado })
+        .where(and(eq(videos.id, id), eq(videos.status, estadoEsperado)))
+        .returning();
+      if (row) await alActualizar?.(row, tx);
+      return row ?? null;
+    });
   }
 }
