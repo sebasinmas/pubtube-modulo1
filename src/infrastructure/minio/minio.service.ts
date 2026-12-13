@@ -217,7 +217,8 @@ export class MinioService {
     object: string,
     expiryInSeconds: number = 300,
   ): Promise<string> {
-    return getSignedUrl(this.presignClient,
+    return getSignedUrl(
+      this.presignClient,
       new GetObjectCommand({ Bucket: bucket, Key: object }),
       { expiresIn: expiryInSeconds },
     );
