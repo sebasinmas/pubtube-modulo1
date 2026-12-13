@@ -5,7 +5,8 @@
   "properties": {
     "id": {
       "type": "string",
-      "description": "Identificador unico del evento."
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+      "description": "Identificador único UUID del evento (clave de idempotencia del bus)."
     },
     "type": {
       "type": "string",
@@ -18,26 +19,29 @@
     },
     "timestamp": {
       "type": "string",
-      "description": "Momento de emisión del evento."
+      "description": "Momento de emisión del evento en ISO-8601 UTC."
     },
     "correlationId": {
       "type": "string",
-      "description": "Agrupa todos los eventos de un mismo flujo."
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+      "description": "UUID que agrupa todos los eventos de un mismo flujo."
     },
     "causationId": {
-      "type": "string",
-      "description": "Evento que causó este evento."
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+      "description": "UUID del evento padre que causó este evento, o null si es evento raíz."
     },
     "source": {
       "type": "string",
-      "description": "Modulo emisor."
+      "const": "module-1",
+      "description": "Módulo emisor canónico."
     },
     "payload": {
       "type": "object",
       "properties": {
         "contentId": {
           "type": "string",
-          "description": "ID unico del contenido en la base de datos en estado borrador."
+          "description": "ID único del contenido en la base de datos en estado borrador."
         },
         "checksum": {
           "type": "string",
@@ -46,10 +50,27 @@
         "storageUrl": {
           "type": "string",
           "description": "URL de acceso persistente al archivo de video en el object storage (Garage/S3)."
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "description": "Tamaño del archivo de video en bytes."
+        },
+        "uploadedAt": {
+          "type": "string",
+          "description": "Momento en que finalizó la subida del archivo en ISO-8601 UTC."
         }
       },
       "required": ["contentId", "checksum", "storageUrl"]
     }
   },
-  "required": ["id", "type", "version", "timestamp", "correlationId", "causationId", "source", "payload"]
+  "required": [
+    "id",
+    "type",
+    "version",
+    "timestamp",
+    "correlationId",
+    "causationId",
+    "source",
+    "payload"
+  ]
 }

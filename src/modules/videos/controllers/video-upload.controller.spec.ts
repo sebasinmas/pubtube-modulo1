@@ -500,9 +500,7 @@ describe('VideoUploadController', () => {
           contentId: SESSION_ID,
           checksum: CHECKSUM_CALCULADO,
           storageUrl: `s3://${BUCKET}/${SESSION_ID}/tutorial.mp4`,
-          sessionId: SESSION_ID,
           sizeBytes: 10_485_760,
-          checksumSha256: CHECKSUM_CALCULADO,
           uploadedAt: expect.any(String) as string,
         },
         { correlationId: 'corr-id', tx: TX },
@@ -632,17 +630,19 @@ describe('VideoUploadController', () => {
       const [[type, payload]] = broker.publish.mock.calls;
 
       const valido = validar({
-        id: 'evt-1',
+        id: '11111111-1111-4111-8111-111111111111',
         type,
         version: 1,
         timestamp: new Date(0).toISOString(),
-        correlationId: 'corr-id',
-        causationId: 'corr-id',
-        source: 'module1-content',
+        correlationId: '22222222-2222-4222-8222-222222222222',
+        causationId: null,
+        source: 'module-1',
         payload,
       });
       expect(validar.errors ?? []).toEqual([]);
       expect(valido).toBe(true);
+      expect(payload).not.toHaveProperty('sessionId');
+      expect(payload).not.toHaveProperty('checksumSha256');
     });
 
     describe('verificación de integridad (US-A5)', () => {

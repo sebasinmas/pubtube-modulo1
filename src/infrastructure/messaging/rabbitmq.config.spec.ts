@@ -24,10 +24,26 @@ describe('configuración de RabbitMQ', () => {
     'no arranca sin %s',
     (variable) => {
       expect(() => validarEntorno({ ...BASE, [variable]: undefined })).toThrow(
-        variable,
+        variable === 'RABBITMQ_PASSWORD' ? 'RABBITMQ_PASS' : variable,
       );
     },
   );
+
+  it('acepta RABBITMQ_PASS (convención de M2) sin requerir RABBITMQ_PASSWORD', () => {
+    const variables = validarEntorno({
+      RABBITMQ_HOST: BASE.RABBITMQ_HOST,
+      RABBITMQ_USER: BASE.RABBITMQ_USER,
+      RABBITMQ_PASS: BASE.RABBITMQ_PASSWORD,
+    });
+    const config = construirRabbitmqConfig({
+      get: (nombre: string) => variables[nombre],
+      getOrThrow: (nombre: string) => variables[nombre],
+    } as unknown as ConfigService);
+
+    expect(config.url).toBe(
+      'amqp://usuario%40m1:cl%3Ave%2Fcon%3Fs%C3%ADmbolos@rabbitmq:5672/%2F?heartbeat=30',
+    );
+  });
 
   it('rechaza un puerto inválido sin filtrar la contraseña', () => {
     const validar = () =>
@@ -41,6 +57,7 @@ describe('configuración de RabbitMQ', () => {
     const variables = validarEntorno(BASE);
     // Doble de ConfigService: el real consultaría antes process.env.
     const config = construirRabbitmqConfig({
+      get: (nombre: string) => variables[nombre],
       getOrThrow: (nombre: string) => variables[nombre],
     } as unknown as ConfigService);
 

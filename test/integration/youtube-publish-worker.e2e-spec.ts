@@ -58,6 +58,7 @@ const CLAVES_PAYLOAD_ESPERADAS = [
   'publishedAt',
   'scheduledAt',
   'youtubeUrl',
+  'youtubeVideoId',
 ];
 
 type EstadoVideo = schema.VideoStatusValue;
@@ -66,7 +67,8 @@ type RespuestaYoutube = { status: number } | Error;
 interface PayloadVideoPublicado {
   contentId: string;
   youtubeUrl: string | null;
-  scheduledAt: string | null;
+  youtubeVideoId?: string;
+  scheduledAt?: string | null;
   publishedAt: string;
 }
 type EnvelopeVideoPublicado = EventEnvelope<PayloadVideoPublicado>;
@@ -430,10 +432,12 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
       expect(envelope).toMatchObject({
         type: 'm1.video.published',
         version: 1,
-        source: 'module1-content',
+        source: 'module-1',
+        causationId: null,
         payload: {
           contentId: video.id,
           youtubeUrl: video.youtube_url,
+          youtubeVideoId: `e2e-${video.id}`,
           scheduledAt: video.scheduled_at!.toISOString(),
         },
       });
@@ -445,7 +449,7 @@ describe('US-A4 · Worker de publicación programada en YouTube (E2E con Postgre
       expect(validar(envelope)).toBe(true);
       expect(envelope.id).toMatch(UUID_V4);
       expect(envelope.correlationId).toMatch(UUID_V4);
-      expect(envelope.causationId).toBe(envelope.correlationId);
+      expect(envelope.causationId).toBeNull();
       expect(Number.isNaN(Date.parse(envelope.timestamp))).toBe(false);
       expect(Number.isNaN(Date.parse(envelope.payload.publishedAt))).toBe(
         false,

@@ -30,6 +30,16 @@ import * as schema from '../../src/db/schema.js';
 const EVENTO_METADATA_ACTUALIZADA = 'm1.metadata.updated';
 const CLAVES_PAYLOAD_ESPERADAS = [
   'contentId',
+  'description',
+  'status',
+  'tags',
+  'title',
+  'version',
+  'visibility',
+];
+const CLAVES_PAYLOAD_SIN_DESCRIPCION = [
+  'contentId',
+  'status',
   'tags',
   'title',
   'version',
@@ -493,13 +503,15 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
         title: METADATA_V1.title,
         tags: METADATA_V1.tags,
         visibility: METADATA_V1.visibility,
+        status: 'listo',
+        description: METADATA_V1.description,
       });
 
       expect(envelope).toMatchObject({
         type: EVENTO_METADATA_ACTUALIZADA,
-        source: 'module1-content',
+        source: 'module-1',
         correlationId,
-        causationId: correlationId,
+        causationId: null,
       });
       expect(envelope.id).toMatch(/^[0-9a-f-]{36}$/);
       expect(new Date(envelope.timestamp).toISOString()).toBe(
@@ -522,6 +534,8 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
         title: METADATA_V2.title,
         tags: METADATA_V2.tags,
         visibility: METADATA_V2.visibility,
+        status: 'listo',
+        description: METADATA_V2.description,
       });
       for (const evento of eventos) {
         expect(Object.keys(evento.payload).sort()).toEqual(
@@ -530,7 +544,7 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
       }
     });
 
-    it('sin etiquetas ni descripción el payload conserva las cinco propiedades (tags = [])', async () => {
+    it('sin etiquetas ni descripción el payload conserva las propiedades obligatorias y status (tags = [])', async () => {
       const video = await crearVideoBorrador();
 
       await putMetadata(video.id, {
@@ -540,7 +554,7 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
 
       const [envelope] = await eventosMetadataActualizada(video.id);
       expect(Object.keys(envelope.payload).sort()).toEqual(
-        CLAVES_PAYLOAD_ESPERADAS,
+        CLAVES_PAYLOAD_SIN_DESCRIPCION,
       );
       expect(envelope.payload).toStrictEqual({
         contentId: video.id,
@@ -548,6 +562,7 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
         title: 'Solo lo obligatorio',
         tags: [],
         visibility: 'unlisted',
+        status: 'listo',
       });
     });
   });

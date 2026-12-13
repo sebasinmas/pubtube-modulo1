@@ -10,6 +10,22 @@ import { VideoRepository } from '../repository/video.repository.js';
 export const CRON_PUBLICACION_PROGRAMADA = 'publicar-videos-programados';
 export const EVENTO_VIDEO_PUBLICADO = 'm1.video.published';
 
+function extraerYoutubeVideoId(youtubeUrl: string | null): string | undefined {
+  if (!youtubeUrl) return undefined;
+  try {
+    const url = new URL(youtubeUrl);
+    if (url.hostname === 'youtu.be') {
+      return url.pathname.replace(/^\/+/, '').split('/')[0] || undefined;
+    }
+    const v = url.searchParams.get('v');
+    if (v) return v;
+    const match = /^\/(?:embed|shorts)\/([^/?]+)/.exec(url.pathname);
+    return match?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
 @Injectable()
 export class VideoWorkerService {
   private readonly logger = new Logger(VideoWorkerService.name);
@@ -112,12 +128,16 @@ export class VideoWorkerService {
     correlationId: string,
     tx: DrizzleTx,
   ): Promise<void> {
+    const youtubeVideoId = extraerYoutubeVideoId(video.youtube_url);
     await this.broker.publish(
       EVENTO_VIDEO_PUBLICADO,
       {
         contentId: video.id,
         youtubeUrl: video.youtube_url,
-        scheduledAt: video.scheduled_at?.toISOString() ?? null,
+        ...(youtubeVideoId ? { youtubeVideoId } : {}),
+        ...(video.scheduled_at
+          ? { scheduledAt: video.scheduled_at.toISOString() }
+          : {}),
         publishedAt: new Date().toISOString(),
       },
       { correlationId, tx },

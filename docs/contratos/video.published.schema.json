@@ -5,7 +5,8 @@
   "properties": {
     "id": {
       "type": "string",
-      "description": "Identificador unico del evento."
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+      "description": "Identificador único UUID del evento (clave de idempotencia del bus)."
     },
     "type": {
       "type": "string",
@@ -18,19 +19,22 @@
     },
     "timestamp": {
       "type": "string",
-      "description": "Momento de emisión del evento."
+      "description": "Momento de emisión del evento en ISO-8601 UTC."
     },
     "correlationId": {
       "type": "string",
-      "description": "Agrupa todos los eventos de un mismo flujo."
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+      "description": "UUID que agrupa todos los eventos de un mismo flujo."
     },
     "causationId": {
-      "type": "string",
-      "description": "Evento que causó este evento."
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+      "description": "UUID del evento padre que causó este evento, o null si es evento raíz."
     },
     "source": {
       "type": "string",
-      "description": "Módulo emisor."
+      "const": "module-1",
+      "description": "Módulo emisor canónico."
     },
     "payload": {
       "type": "object",
@@ -43,17 +47,30 @@
           "type": "string",
           "description": "URL del video en YouTube."
         },
+        "youtubeVideoId": {
+          "type": "string",
+          "description": "Identificador del video en YouTube."
+        },
         "scheduledAt": {
           "type": ["string", "null"],
           "description": "Fecha programada de publicación."
         },
         "publishedAt": {
           "type": "string",
-          "description": "Momento en que pasó a publicado."
+          "description": "Momento en que pasó a publicado en ISO-8601 UTC."
         }
       },
-      "required": ["contentId", "youtubeUrl", "scheduledAt", "publishedAt"]
+      "required": ["contentId", "youtubeUrl", "publishedAt"]
     }
   },
-  "required": ["id", "type", "version", "timestamp", "correlationId", "causationId", "source", "payload"]
+  "required": [
+    "id",
+    "type",
+    "version",
+    "timestamp",
+    "correlationId",
+    "causationId",
+    "source",
+    "payload"
+  ]
 }

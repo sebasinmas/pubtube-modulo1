@@ -6,8 +6,14 @@ import { OutboxRelayService } from './outbox-relay.service.js';
 import { OutboxRepository } from './outbox.repository.js';
 import { RabbitmqPublisher } from './rabbitmq.publisher.js';
 
-const EVENT_SOURCE = 'module1-content';
+const EVENT_SOURCE = 'module-1';
 const EVENT_VERSION = 1;
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function esUuidValido(valor: string | null | undefined): valor is string {
+  return typeof valor === 'string' && UUID_PATTERN.test(valor);
+}
 
 @Injectable()
 export class MessageBrokerService implements OnApplicationShutdown {
@@ -33,14 +39,42 @@ export class MessageBrokerService implements OnApplicationShutdown {
     if (this.cerrando) {
       throw new Error('La mensajería se está cerrando: evento no aceptado');
     }
-    const correlationId = context.correlationId ?? randomUUID();
+    let correlationId: string;
+    if (esUuidValido(context.correlationId)) {
+      correlationId = context.correlationId;
+    } else {
+      correlationId = randomUUID();
+      if (context.correlationId) {
+        this.logger.warn(
+          lineaLog('correlation_id_invalido_reemplazado', {
+            routingKey: eventType,
+            correlationId,
+          }),
+        );
+      }
+    }
+
+    let causationId: string | null = null;
+    if (context.causationId !== undefined && context.causationId !== null) {
+      if (esUuidValido(context.causationId)) {
+        causationId = context.causationId;
+      } else {
+        this.logger.warn(
+          lineaLog('causation_id_invalido_descartado', {
+            routingKey: eventType,
+            correlationId,
+          }),
+        );
+      }
+    }
+
     const envelope: EventEnvelope<T> = {
       id: randomUUID(),
       type: eventType,
       version: EVENT_VERSION,
       timestamp: new Date().toISOString(),
       correlationId,
-      causationId: context.causationId ?? correlationId,
+      causationId,
       source: EVENT_SOURCE,
       payload,
     };

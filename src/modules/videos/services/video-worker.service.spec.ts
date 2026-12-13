@@ -73,9 +73,9 @@ function crearWorker(escenario: Escenario = {}) {
       type: EVENTO_VIDEO_PUBLICADO,
       version: 1,
       timestamp: new Date().toISOString(),
-      correlationId: 'c',
-      causationId: 'c',
-      source: 'module1-content',
+      correlationId: '11111111-1111-4111-8111-111111111111',
+      causationId: null,
+      source: 'module-1',
       payload: {},
     });
 
@@ -120,6 +120,7 @@ describe('VideoWorkerService.procesarVideosProgramados (programado → publicado
       expect.objectContaining({
         contentId: 'v1',
         youtubeUrl: 'https://youtube.com/watch?v=v1',
+        youtubeVideoId: 'v1',
         scheduledAt: '2026-10-01T10:00:00.000Z',
       }),
       { correlationId: expect.any(String) as string, tx: TX },

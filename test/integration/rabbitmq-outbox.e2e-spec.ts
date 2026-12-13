@@ -136,6 +136,13 @@ describe('Outbox y RabbitMQ: caída del broker y atomicidad', () => {
   it('arranca sin broker, acepta la petición y deja el evento pendiente', async () => {
     const id = await crearVideo();
 
+    const salud = await request(
+      app.getHttpServer() as Parameters<typeof request>[0],
+    )
+      .get('/health')
+      .expect(200);
+    expect(salud.body).toMatchObject({ status: 'ok', rabbitmq: 'down' });
+
     await editar(id).expect(200);
 
     const fila = await filaDe(id);
@@ -168,8 +175,16 @@ describe('Outbox y RabbitMQ: caída del broker y atomicidad', () => {
       messageId: recibido.envelope.id,
       deliveryMode: 2,
       contentType: 'application/json',
+      appId: 'module-1',
     });
     await publicada(id);
+
+    const salud = await request(
+      app.getHttpServer() as Parameters<typeof request>[0],
+    )
+      .get('/health')
+      .expect(200);
+    expect(salud.body).toMatchObject({ status: 'ok', rabbitmq: 'up' });
   });
 
   it('tras caer la conexión reconecta y no pierde lo publicado entretanto', async () => {

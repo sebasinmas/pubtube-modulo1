@@ -243,11 +243,6 @@ export class RabbitmqPublisher implements OnModuleInit {
             correlationId: envelope.correlationId,
             type: envelope.type,
             appId: envelope.source,
-            headers: {
-              'x-correlation-id': envelope.correlationId,
-              'x-causation-id': envelope.causationId,
-              'x-event-version': envelope.version,
-            },
           },
           (error: Error | null) => {
             if (error) {

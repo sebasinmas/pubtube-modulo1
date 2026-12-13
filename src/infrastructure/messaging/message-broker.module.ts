@@ -22,6 +22,6 @@ import { RabbitmqPublisher } from './rabbitmq.publisher.js';
     MessageBrokerService,
     { provide: 'MESSAGE_BROKER', useExisting: MessageBrokerService },
   ],
-  exports: ['MESSAGE_BROKER'],
+  exports: ['MESSAGE_BROKER', RabbitmqPublisher],
 })
 export class MessageBrokerModule {}

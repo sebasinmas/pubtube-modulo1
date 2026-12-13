@@ -31,10 +31,10 @@ Pull request:   título con el ID de la historia y descripción del impacto en c
 ## 2. Regla de oro de contratos y trazabilidad
 
 - Prohibido romper firmas REST o esquemas de eventos sin versionar (`/api/v2/...`, `version: 2`), aviso de **≥ 3 días** y acuerdo en reunión de integración (penalización `−0,5`).
-- Eventos propios del Módulo 1 sobre `EventEnvelope` (`id`, `type`, `version`, `timestamp`, `correlationId`, `causationId`, `source: "module1-content"`, `payload`):
-  - `m1.video.uploaded`: `contentId`, `checksum`, `storageUrl`.
-  - `m1.metadata.updated`: `contentId`, `version`, `title`, `tags`, `visibility`.
-  - `m1.video.published`: `contentId`, `youtubeUrl`, `scheduledAt`, `publishedAt`.
+- Eventos propios del Módulo 1 sobre `EventEnvelope` (`id`, `type`, `version`, `timestamp`, `correlationId`, `causationId`, `source: "module-1"`, `payload`):
+  - `m1.video.uploaded`: `contentId`, `checksum`, `storageUrl` (opcionales: `sizeBytes`, `uploadedAt`).
+  - `m1.metadata.updated`: `contentId`, `version`, `title`, `tags`, `visibility` (opcionales: `status`, `description`).
+  - `m1.video.published`: `contentId`, `youtubeUrl`, `publishedAt` (opcionales: `youtubeVideoId`, `scheduledAt`).
 - Se publica en `pubtube.events` pasando `tx` a `publish()` para que evento y cambio sean atómicos (outbox, `ADR/0003-outbox-en-publicadores.md`).
 - Todo cambio de contrato debe actualizar `docs/contratos/*.schema.json` y los decoradores `@nestjs/swagger` en el mismo PR.
 - Usar únicamente los códigos de error acordados: `CONTENT_NOT_FOUND`, `INVALID_METADATA`, `DUPLICATE_CONTENT`, `SCHEDULE_CONFLICT`, `QUOTA_EXCEEDED`, `OAUTH_ERROR`, `PUBLISH_FAILED`, `EVENT_VALIDATION_ERROR`, `UNAUTHORIZED`.

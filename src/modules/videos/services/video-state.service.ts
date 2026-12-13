@@ -80,6 +80,10 @@ export class VideoStateService {
           title: metadata.title,
           tags: metadata.tags || [],
           visibility: metadata.visibility,
+          status: 'listo',
+          ...(metadata.description !== undefined
+            ? { description: metadata.description }
+            : {}),
         },
         { correlationId, tx },
       );
