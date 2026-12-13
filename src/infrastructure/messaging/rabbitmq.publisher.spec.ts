@@ -65,9 +65,9 @@ const EVENTO: EventEnvelope = {
   type: 'm1.video.uploaded',
   version: 1,
   timestamp: '2026-06-15T12:00:00.000Z',
-  correlationId: 'corr-1',
-  causationId: 'cause-1',
-  source: 'module1-content',
+  correlationId: '22222222-2222-4222-8222-222222222222',
+  causationId: null,
+  source: 'module-1',
   payload: { contentId: 'c1' },
 };
 
@@ -232,14 +232,9 @@ describe('RabbitmqPublisher', () => {
         contentEncoding: 'utf-8',
         messageId: EVENTO.id,
         timestamp: Date.parse(EVENTO.timestamp) / 1000,
-        correlationId: 'corr-1',
+        correlationId: EVENTO.correlationId,
         type: 'm1.video.uploaded',
-        appId: 'module1-content',
-        headers: {
-          'x-correlation-id': 'corr-1',
-          'x-causation-id': 'cause-1',
-          'x-event-version': 1,
-        },
+        appId: 'module-1',
       });
 
       await avanzar(0);

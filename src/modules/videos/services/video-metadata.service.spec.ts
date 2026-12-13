@@ -105,6 +105,8 @@ describe('VideoMetadataService.actualizarMetadatos', () => {
         title: 'Mi video',
         tags: ['educación', 'tutorial'],
         visibility: 'public',
+        status: 'listo',
+        description: 'Una descripción',
       },
       { correlationId: 'corr-1', tx: mockDb },
     );

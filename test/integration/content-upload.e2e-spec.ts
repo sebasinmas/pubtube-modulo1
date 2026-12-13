@@ -95,24 +95,28 @@ describe('POST /api/content — flujo real de subida (US-A1)', () => {
       correlationId,
       deliveryMode: 2,
       contentType: 'application/json',
-      headers: { 'x-correlation-id': correlationId },
+      contentEncoding: 'utf-8',
+      type: 'm1.video.uploaded',
+      appId: 'module-1',
     });
     expect(envelope).toMatchObject({
       type: 'm1.video.uploaded',
       version: 1,
       correlationId,
-      source: 'module1-content',
+      causationId: null,
+      source: 'module-1',
       payload: {
         contentId: uploadSessionId,
         checksum: checksumEsperado,
         storageUrl: `s3://${process.env.MINIO_BUCKET_CONTENT ?? 'videos'}/${uploadSessionId}/integration-test.mp4`,
         sizeBytes: contenidoFalso.length,
-        checksumSha256: checksumEsperado,
       },
     });
     expect(envelope.id).toBeTruthy();
-    expect(envelope.causationId).toBeTruthy();
+    expect(envelope.causationId).toBeNull();
     expect(envelope.timestamp).toBeTruthy();
+    expect(envelope.payload).not.toHaveProperty('sessionId');
+    expect(envelope.payload).not.toHaveProperty('checksumSha256');
 
     const [row] = await db
       .select()

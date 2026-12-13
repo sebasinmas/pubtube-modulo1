@@ -34,7 +34,7 @@ class VariablesRabbitmq {
 
   @IsString()
   @IsNotEmpty()
-  RABBITMQ_PASSWORD!: string;
+  RABBITMQ_PASS!: string;
 
   @IsString()
   @IsNotEmpty()
@@ -81,14 +81,19 @@ export interface RabbitmqConfig {
 export function validarEntorno(
   entorno: Record<string, unknown>,
 ): Record<string, unknown> {
-  const variables = plainToInstance(VariablesRabbitmq, entorno);
+  // M2 usa RABBITMQ_PASS; se conserva compatibilidad con RABBITMQ_PASSWORD.
+  const normalizado: Record<string, unknown> = { ...entorno };
+  if (!normalizado.RABBITMQ_PASS && normalizado.RABBITMQ_PASSWORD) {
+    normalizado.RABBITMQ_PASS = normalizado.RABBITMQ_PASSWORD;
+  }
+  const variables = plainToInstance(VariablesRabbitmq, normalizado);
   const errores = validateSync(variables, { whitelist: false });
   if (errores.length > 0) {
     // Solo nombres de variables: nunca sus valores (hay credenciales).
     const nombres = errores.map((error) => error.property).join(', ');
     throw new Error(`Configuración inválida o ausente: ${nombres}`);
   }
-  return { ...entorno, ...variables };
+  return { ...normalizado, ...variables };
 }
 
 export function construirRabbitmqConfig(config: ConfigService): RabbitmqConfig {
@@ -99,7 +104,10 @@ export function construirRabbitmqConfig(config: ConfigService): RabbitmqConfig {
 
   const destino = `${texto('RABBITMQ_HOST')}:${numero('RABBITMQ_PORT')}/${encodeURIComponent(texto('RABBITMQ_VHOST'))}`;
   const usuario = encodeURIComponent(texto('RABBITMQ_USER'));
-  const clave = encodeURIComponent(texto('RABBITMQ_PASSWORD'));
+  const clave = encodeURIComponent(
+    config.get<string>('RABBITMQ_PASS') ??
+      config.getOrThrow<string>('RABBITMQ_PASSWORD'),
+  );
 
   return {
     url: `amqp://${usuario}:${clave}@${destino}?heartbeat=${numero('RABBITMQ_HEARTBEAT_S')}`,

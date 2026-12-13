@@ -71,7 +71,7 @@ export async function escucharEventos(): Promise<Escucha> {
     hostname: variable('RABBITMQ_HOST'),
     port: Number(variable('RABBITMQ_PORT')),
     username: variable('RABBITMQ_USER'),
-    password: variable('RABBITMQ_PASSWORD'),
+    password: process.env.RABBITMQ_PASS ?? variable('RABBITMQ_PASSWORD'),
     vhost: variable('RABBITMQ_VHOST'),
   });
   const canal = await conexion.createChannel();

@@ -98,6 +98,7 @@ describe('VideoStateService', () => {
           title: 'Mi video',
           tags: ['educación'],
           visibility: 'public',
+          status: 'listo',
         },
         { correlationId: 'corr-id', tx },
       );

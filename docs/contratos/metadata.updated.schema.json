@@ -5,7 +5,8 @@
   "properties": {
     "id": {
       "type": "string",
-      "description": "Identificador unico del evento."
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+      "description": "Identificador único UUID del evento (clave de idempotencia del bus)."
     },
     "type": {
       "type": "string",
@@ -18,19 +19,22 @@
     },
     "timestamp": {
       "type": "string",
-      "description": "Momento de emisión del evento."
+      "description": "Momento de emisión del evento en ISO-8601 UTC."
     },
     "correlationId": {
       "type": "string",
-      "description": "Agrupa todos los eventos de un mismo flujo."
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+      "description": "UUID que agrupa todos los eventos de un mismo flujo."
     },
     "causationId": {
-      "type": "string",
-      "description": "Evento que causó este evento."
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+      "description": "UUID del evento padre que causó este evento, o null si es evento raíz."
     },
     "source": {
       "type": "string",
-      "description": "Módulo emisor."
+      "const": "module-1",
+      "description": "Módulo emisor canónico."
     },
     "payload": {
       "type": "object",
@@ -55,10 +59,28 @@
         "visibility": {
           "type": "string",
           "description": "Visibilidad del contenido."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["borrador", "listo", "programado", "publicado"],
+          "description": "Estado editorial resultante del contenido."
+        },
+        "description": {
+          "type": "string",
+          "description": "Descripción opcional del video."
         }
       },
       "required": ["contentId", "version", "title", "tags", "visibility"]
     }
   },
-  "required": ["id", "type", "version", "timestamp", "correlationId", "causationId", "source", "payload"]
+  "required": [
+    "id",
+    "type",
+    "version",
+    "timestamp",
+    "correlationId",
+    "causationId",
+    "source",
+    "payload"
+  ]
 }

@@ -418,18 +418,13 @@ export class VideoUploadController {
           await this.broker.publish(
             'm1.video.uploaded',
             {
-              // Campos del contrato docs/contratos/video.uploaded.schema.json.
               contentId: fila.id,
               checksum: checksumSha256,
               storageUrl: this.minioService.obtenerStorageUrl(
                 this.bucketName,
                 fila.object_key,
               ),
-              // Campos previos al contrato, conservados por compatibilidad:
-              // el esquema v1 admite propiedades adicionales.
-              sessionId,
               sizeBytes: fila.size_bytes,
-              checksumSha256,
               uploadedAt: new Date().toISOString(),
             },
             { correlationId: finalCorrelationId, tx },

@@ -36,8 +36,11 @@ services:
       RABBITMQ_PORT: '5672'
       RABBITMQ_VHOST: ${RABBITMQ_VHOST:-/}
       RABBITMQ_USER: ${RABBITMQ_USER:?}
-      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?}
+      RABBITMQ_PASS: ${RABBITMQ_PASS:-${RABBITMQ_PASSWORD:?}}
       RABBITMQ_EXCHANGE: ${RABBITMQ_EXCHANGE:-pubtube.events}
+    extra_hosts:
+      # Permite conectar al RabbitMQ local de M2 (127.0.0.1:5672) desde Docker en Linux.
+      - 'host.docker.internal:host-gateway'
     depends_on:
       db:
         condition: service_healthy
@@ -141,7 +144,7 @@ services:
       - '127.0.0.1:${RABBITMQ_UI_PORT:-15672}:15672'
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-${RABBITMQ_PASSWORD:?}}
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
     healthcheck:

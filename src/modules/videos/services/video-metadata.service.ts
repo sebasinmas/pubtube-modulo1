@@ -78,6 +78,9 @@ export class VideoMetadataService {
         })
         .returning();
 
+      const estadoResultante =
+        video.status === 'borrador' ? 'listo' : video.status;
+
       // Mismo commit: el evento existe si y solo si el cambio se persistió.
       await this.broker.publish(
         'm1.metadata.updated',
@@ -87,6 +90,10 @@ export class VideoMetadataService {
           title: fila.title,
           tags: fila.tags ?? [],
           visibility: fila.visibility,
+          ...(estadoResultante ? { status: estadoResultante } : {}),
+          ...(fila.description !== null
+            ? { description: fila.description }
+            : {}),
         },
         { correlationId, tx },
       );
