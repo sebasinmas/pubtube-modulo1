@@ -125,6 +125,18 @@ if [ -n "${MINIO_BUCKET_CONTENT:-}" ]; then
     exit 1
   fi
   echo "✓ Lifecycle listo para '${MINIO_BUCKET_CONTENT}'."
+  echo "→ Configurando CORS de '${MINIO_BUCKET_CONTENT}'..."
+  CORS='<CORSConfiguration><CORSRule><AllowedOrigin>*</AllowedOrigin><AllowedMethod>GET</AllowedMethod><AllowedMethod>PUT</AllowedMethod><AllowedMethod>POST</AllowedMethod><AllowedMethod>DELETE</AllowedMethod><AllowedMethod>HEAD</AllowedMethod><AllowedHeader>*</AllowedHeader><ExposeHeader>ETag</ExposeHeader><MaxAgeSeconds>3600</MaxAgeSeconds></CORSRule></CORSConfiguration>'
+  CORS_MD5=$(printf '%s' "${CORS}" | md5sum | cut -d' ' -f1 | xxd -r -p | base64)
+  s3_curl -X PUT \
+    -H "Content-MD5: ${CORS_MD5}" \
+    -H "Content-Type: application/xml" \
+    --data-raw "${CORS}" \
+    "${S3}/${MINIO_BUCKET_CONTENT}?cors" >/dev/null || {
+    echo "✗ Garage rechazó PutBucketCors en '${MINIO_BUCKET_CONTENT}'." >&2
+    exit 1
+  }
+  echo "✓ CORS listo para '${MINIO_BUCKET_CONTENT}'."
 fi
 
 echo ""

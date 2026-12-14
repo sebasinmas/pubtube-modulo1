@@ -21,6 +21,7 @@ import type { Readable } from 'node:stream';
 export class MinioService {
   private readonly logger = new Logger(MinioService.name);
   public readonly client: S3Client;
+  private readonly presignClient: S3Client;
 
   constructor() {
     const protocol = process.env.MINIO_USE_SSL === 'true' ? 'https' : 'http';
@@ -36,6 +37,19 @@ export class MinioService {
       },
       forcePathStyle: true,
     });
+
+    const publicUrl = process.env.MINIO_PUBLIC_URL?.trim();
+    this.presignClient = publicUrl
+      ? new S3Client({
+          endpoint: publicUrl,
+          region: 'us-east-1',
+          credentials: {
+            accessKeyId: process.env.MINIO_ACCESS_KEY || 'minioadmin',
+            secretAccessKey: process.env.MINIO_SECRET_KEY || 'minioadmin',
+          },
+          forcePathStyle: true,
+        })
+      : this.client;
 
     this.logger.log('Cliente S3/MinIO inicializado correctamente.');
   }
@@ -55,7 +69,7 @@ export class MinioService {
         PartNumber: partNumber,
       });
 
-      return await getSignedUrl(this.client, command, {
+      return await getSignedUrl(this.presignClient, command, {
         expiresIn: expiryInSeconds,
       });
     } catch (error) {
@@ -204,7 +218,7 @@ export class MinioService {
     expiryInSeconds: number = 300,
   ): Promise<string> {
     return getSignedUrl(
-      this.client,
+      this.presignClient,
       new GetObjectCommand({ Bucket: bucket, Key: object }),
       { expiresIn: expiryInSeconds },
     );

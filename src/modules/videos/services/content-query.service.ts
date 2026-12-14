@@ -1,7 +1,8 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { count, desc, eq } from 'drizzle-orm';
 import { videos } from '../../../db/schema.js';
 import type { DrizzleDb } from '../../../db/types.js';
+import { MinioService } from '../../../infrastructure/minio/minio.service.js';
 import {
   GetContentQueryDto,
   GetContentResponseDto,
@@ -10,7 +11,10 @@ import type { VideoRow } from '../../../db/schema.js';
 
 @Injectable()
 export class ContentQueryService {
-  constructor(@Inject('DATABASE_CONNECTION') private readonly db: DrizzleDb) {}
+  constructor(
+    @Inject('DATABASE_CONNECTION') private readonly db: DrizzleDb,
+    @Optional() private readonly minioService?: MinioService,
+  ) {}
 
   async obtenerContenidos(
     query: GetContentQueryDto,
@@ -34,11 +38,39 @@ export class ContentQueryService {
       this.db.select({ count: count() }).from(videos).where(condition),
     ]);
 
+    const resolvedItems = await Promise.all(
+      items.map(async (item) => {
+        if (
+          this.minioService &&
+          item.thumbnail_url &&
+          item.thumbnail_url.startsWith('s3://')
+        ) {
+          const withoutScheme = item.thumbnail_url.slice(5);
+          const slashIdx = withoutScheme.indexOf('/');
+          if (slashIdx > 0) {
+            const bucket = withoutScheme.slice(0, slashIdx);
+            const key = withoutScheme.slice(slashIdx + 1);
+            try {
+              const signedUrl = await this.minioService.obtenerUrlLectura(
+                bucket,
+                key,
+                3600,
+              );
+              return { ...item, thumbnail_url: signedUrl };
+            } catch {
+              return item;
+            }
+          }
+        }
+        return item;
+      }),
+    );
+
     const total = Number(totalResult[0]?.count ?? 0);
     const totalPages = total > 0 ? Math.ceil(total / size) : 0;
 
     return new GetContentResponseDto({
-      items,
+      items: resolvedItems,
       totalItems: total,
       totalPages,
       currentPage: page,
