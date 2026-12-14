@@ -13,6 +13,7 @@ import {
   Param,
   Inject,
   ParseIntPipe,
+  ParseUUIDPipe,
   ConflictException,
   GoneException,
   UnprocessableEntityException,
@@ -212,6 +213,10 @@ export class VideoUploadController {
   @ApiOperation({
     summary: 'Obtener URL prefirmada para subir una parte (US-A1)',
   })
+  @ApiHeader(CORRELATION_ID_HEADER)
+  @ApiBadRequestResponse({
+    description: 'sessionId inválido o partNumber fuera de rango [1, 10000]',
+  })
   @ApiNotFoundResponse({ description: 'Sesión de subida no encontrada' })
   @ApiConflictResponse({
     description:
@@ -220,14 +225,19 @@ export class VideoUploadController {
     type: DuplicateContentErrorDto,
   })
   async getPresignedUrl(
-    @Param('sessionId') sessionId: string,
+    @Param('sessionId', new ParseUUIDPipe()) sessionId: string,
     @Param('partNumber', ParseIntPipe) partNumber: number,
+    @Headers('x-correlation-id') correlationId?: string,
   ): Promise<{ url: string }> {
     if (partNumber < 1 || partNumber > 10000) {
       throw new BadRequestException(
         'partNumber debe estar entre 1 y 10000 (especificación S3)',
       );
     }
+
+    this.logger.log(
+      `Generando URL prefirmada [SessionID: ${sessionId}] [Part: ${partNumber}] [CorrelationID: ${correlationId || 'N/A'}]`,
+    );
 
     const video = await this.videoRepository.buscarPorId(sessionId);
     if (!video) throw new NotFoundException('Sesión de subida no encontrada');
@@ -246,6 +256,9 @@ export class VideoUploadController {
   @Get('upload/:sessionId/status')
   @ApiOperation({ summary: 'Listar partes ya subidas de una sesión (US-A1)' })
   @ApiHeader(CORRELATION_ID_HEADER)
+  @ApiBadRequestResponse({
+    description: 'El parámetro sessionId no tiene formato UUID válido',
+  })
   @ApiNotFoundResponse({ description: 'Sesión de subida no encontrada' })
   @ApiConflictResponse({
     description:
@@ -259,7 +272,7 @@ export class VideoUploadController {
     type: UploadSessionExpiredErrorDto,
   })
   async getUploadStatus(
-    @Param('sessionId') sessionId: string,
+    @Param('sessionId', new ParseUUIDPipe()) sessionId: string,
     @Headers('x-correlation-id') correlationId: string,
   ): Promise<{ status: number; parts: Part[] }> {
     this.logger.log(
@@ -292,6 +305,9 @@ export class VideoUploadController {
   })
   @ApiHeader(CORRELATION_ID_HEADER)
   @ApiOkResponse({ type: CompleteUploadResponseDto })
+  @ApiBadRequestResponse({
+    description: 'sessionId inválido o falta la lista de partes (parts)',
+  })
   @ApiNotFoundResponse({ description: 'Sesión de subida no encontrada' })
   @ApiConflictResponse({
     description:
@@ -316,7 +332,7 @@ export class VideoUploadController {
     type: SizeMismatchErrorDto,
   })
   async completeUpload(
-    @Param('sessionId') sessionId: string,
+    @Param('sessionId', new ParseUUIDPipe()) sessionId: string,
     @Body() payload: CompleteUploadDto,
     @Headers('x-correlation-id') correlationId: string,
   ): Promise<{

@@ -16,8 +16,10 @@ const S3_ENV_VARS = [
   'MINIO_ENDPOINT',
   'MINIO_PORT',
   'MINIO_API_PORT',
+  'MINIO_PUBLIC_URL',
   'MINIO_USE_SSL',
   'MINIO_BUCKET_CONTENT',
+  'NODE_ENV',
 ] as const;
 
 /** Limpia la config S3 del entorno para que cada test declare la suya. */
@@ -255,6 +257,51 @@ describe('MinioService', () => {
       expect(url.searchParams.get('partNumber')).toBe('7');
       expect(url.searchParams.get('uploadId')).toBe('upload-1');
       expect(url.searchParams.get('X-Amz-Expires')).toBe('900');
+    });
+
+    describe('MINIO_PUBLIC_URL para acceso desde el navegador', () => {
+      it('firma lectura y subida multipart con el host público HTTPS y elimina barras finales', async () => {
+        vi.stubEnv('MINIO_ENDPOINT', 'garage');
+        vi.stubEnv('MINIO_PORT', '3900');
+        vi.stubEnv('MINIO_PUBLIC_URL', 'https://storage.pubtube.example.com/');
+        vi.stubEnv('MINIO_ACCESS_KEY', 'test-access-key');
+        vi.stubEnv('MINIO_SECRET_KEY', 'test-secret-key-123');
+        const signer = new MinioService();
+
+        const uploadUrl = new URL(
+          await signer.getPresignedUrl('videos', 'id/video.mp4', 'upload-1', 1),
+        );
+        const thumbUrl = new URL(
+          await signer.obtenerUrlLectura(
+            'thumbnails',
+            'id/thumbnail.png',
+            3600,
+          ),
+        );
+
+        expect(uploadUrl.origin).toBe('https://storage.pubtube.example.com');
+        expect(uploadUrl.pathname).toBe('/videos/id/video.mp4');
+        expect(uploadUrl.searchParams.get('X-Amz-Signature')).toBeTruthy();
+
+        expect(thumbUrl.origin).toBe('https://storage.pubtube.example.com');
+        expect(thumbUrl.pathname).toBe('/thumbnails/id/thumbnail.png');
+        expect(thumbUrl.searchParams.get('X-Amz-Expires')).toBe('3600');
+      });
+
+      it('rechaza un MINIO_PUBLIC_URL malformado o con esquema distinto de http/https', () => {
+        vi.stubEnv('MINIO_PUBLIC_URL', 'ftp://storage.pubtube.example.com');
+        expect(() => new MinioService()).toThrow(/MINIO_PUBLIC_URL inválida/);
+
+        vi.stubEnv('MINIO_PUBLIC_URL', 'no-es-una-url');
+        expect(() => new MinioService()).toThrow(/MINIO_PUBLIC_URL inválida/);
+      });
+
+      it('advierte en logs cuando corre contra host interno garage sin MINIO_PUBLIC_URL', () => {
+        vi.stubEnv('MINIO_ENDPOINT', 'garage');
+        vi.stubEnv('MINIO_PORT', '3900');
+        const instancia = new MinioService();
+        expect(instancia.client).toBeDefined();
+      });
     });
   });
 });

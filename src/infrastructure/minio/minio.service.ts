@@ -26,7 +26,8 @@ export class MinioService {
   constructor() {
     const protocol = process.env.MINIO_USE_SSL === 'true' ? 'https' : 'http';
     const port = process.env.MINIO_PORT || process.env.MINIO_API_PORT || '9000';
-    const endpoint = `${protocol}://${process.env.MINIO_ENDPOINT || 'localhost'}:${port}`;
+    const host = process.env.MINIO_ENDPOINT || 'localhost';
+    const endpoint = `${protocol}://${host}:${port}`;
 
     this.client = new S3Client({
       endpoint,
@@ -38,18 +39,43 @@ export class MinioService {
       forcePathStyle: true,
     });
 
-    const publicUrl = process.env.MINIO_PUBLIC_URL?.trim();
-    this.presignClient = publicUrl
-      ? new S3Client({
-          endpoint: publicUrl,
-          region: 'us-east-1',
-          credentials: {
-            accessKeyId: process.env.MINIO_ACCESS_KEY || 'minioadmin',
-            secretAccessKey: process.env.MINIO_SECRET_KEY || 'minioadmin',
-          },
-          forcePathStyle: true,
-        })
-      : this.client;
+    const rawPublicUrl = process.env.MINIO_PUBLIC_URL?.trim();
+    const publicUrl = rawPublicUrl ? rawPublicUrl.replace(/\/+$/, '') : '';
+    if (publicUrl) {
+      let parsed: URL;
+      try {
+        parsed = new URL(publicUrl);
+      } catch {
+        throw new Error(
+          `MINIO_PUBLIC_URL inválida ("${rawPublicUrl}"): debe ser una URL http:// o https:// válida`,
+        );
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error(
+          `MINIO_PUBLIC_URL inválida ("${rawPublicUrl}"): solo se admite http:// o https://`,
+        );
+      }
+      this.presignClient = new S3Client({
+        endpoint: publicUrl,
+        region: 'us-east-1',
+        credentials: {
+          accessKeyId: process.env.MINIO_ACCESS_KEY || 'minioadmin',
+          secretAccessKey: process.env.MINIO_SECRET_KEY || 'minioadmin',
+        },
+        forcePathStyle: true,
+      });
+    } else {
+      if (
+        process.env.NODE_ENV === 'production' ||
+        host === 'garage' ||
+        host === 'minio'
+      ) {
+        this.logger.warn(
+          `MINIO_PUBLIC_URL no está configurada; las URLs prefirmadas usarán el endpoint interno "${endpoint}" y pueden ser inaccesibles desde el navegador.`,
+        );
+      }
+      this.presignClient = this.client;
+    }
 
     this.logger.log('Cliente S3/MinIO inicializado correctamente.');
   }

@@ -104,7 +104,7 @@ export class VideoMetadataController {
     description: 'Transición de estado inválida para el estado actual',
   })
   async marcarComoListo(
-    @Param('contentId') contentId: string,
+    @Param('contentId', new ParseUUIDPipe()) contentId: string,
     @Body() dto: UpdateMetadataDto,
     @Headers('x-correlation-id') correlationId?: string,
   ): Promise<{ contentId: string; status: 'listo' }> {
@@ -134,7 +134,7 @@ export class VideoMetadataController {
   @ApiBadRequestResponse({ description: 'Metadatos inválidos' })
   @ApiNotFoundResponse({ description: 'El video no existe' })
   async actualizarMetadata(
-    @Param('contentId') contentId: string,
+    @Param('contentId', new ParseUUIDPipe()) contentId: string,
     @Body() dto: UpdateMetadataDto,
     @Headers('x-correlation-id') correlationId?: string,
   ): Promise<{
@@ -162,9 +162,12 @@ export class VideoMetadataController {
   @ApiParam({ name: 'contentId', format: 'uuid', description: 'ID del video' })
   @ApiHeader(CORRELATION_ID_HEADER)
   @ApiOkResponse({ description: 'Última versión de metadatos' })
+  @ApiBadRequestResponse({
+    description: 'El parámetro contentId no tiene formato UUID válido',
+  })
   @ApiNotFoundResponse({ description: 'El video no existe' })
   async obtenerMetadata(
-    @Param('contentId') contentId: string,
+    @Param('contentId', new ParseUUIDPipe()) contentId: string,
     @Headers('x-correlation-id') correlationId?: string,
   ): Promise<{
     status: number;
@@ -224,9 +227,12 @@ export class VideoMetadataController {
   @ApiParam({ name: 'contentId', format: 'uuid', description: 'ID del video' })
   @ApiHeader(CORRELATION_ID_HEADER)
   @ApiOkResponse({ description: 'Metadatos vigentes e historial completo' })
+  @ApiBadRequestResponse({
+    description: 'El parámetro contentId no tiene formato UUID válido',
+  })
   @ApiNotFoundResponse({ description: 'El video no existe' })
   async obtenerMetadatosConHistorial(
-    @Param('contentId') contentId: string,
+    @Param('contentId', new ParseUUIDPipe()) contentId: string,
     @Headers('x-correlation-id') correlationId?: string,
   ): Promise<{
     status: number;
@@ -252,17 +258,25 @@ export class VideoMetadataController {
     type: Number,
     description: 'Número de versión (>= 1)',
   })
+  @ApiHeader(CORRELATION_ID_HEADER)
   @ApiOkResponse({ description: 'Versión puntual de metadatos' })
-  @ApiBadRequestResponse({ description: 'Número de versión inválido' })
+  @ApiBadRequestResponse({
+    description: 'contentId o número de versión inválido',
+  })
   @ApiNotFoundResponse({ description: 'El video o la versión no existe' })
   async obtenerVersion(
-    @Param('contentId') contentId: string,
+    @Param('contentId', new ParseUUIDPipe()) contentId: string,
     @Param('version', ParseIntPipe) version: number,
+    @Headers('x-correlation-id') correlationId?: string,
   ): Promise<{
     status: number;
     contentId: string;
     metadata: VideoMetadata;
   }> {
+    this.logger.log(
+      `Consultando versión ${version} de metadatos [ContentID: ${contentId}] [CorrelationID: ${correlationId || 'N/A'}]`,
+    );
+
     return this.videoMetadataService.obtenerVersion(contentId, version);
   }
 }

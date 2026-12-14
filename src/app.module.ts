@@ -1,9 +1,14 @@
-import { Module } from '@nestjs/common';
+import {
+  type MiddlewareConsumer,
+  Module,
+  type NestModule,
+} from '@nestjs/common';
 import { HttpModule } from '@nestjs/axios';
 import { ConfigModule } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
 import { DatabaseModule } from './db/database.module.js';
 import { AuthModule } from './infrastructure/auth/auth.module.js';
+import { CorrelationIdMiddleware } from './infrastructure/http/correlation-id.middleware.js';
 import { MinioModule } from './infrastructure/minio/minio.module.js';
 import { YoutubeService } from './infrastructure/youtube/youtube.service.js';
 import { VideoRepository } from './modules/videos/repository/video.repository.js';
@@ -52,4 +57,8 @@ import { VideoThumbnailController } from './modules/videos/controllers/video-thu
     VideoThumbnailService,
   ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(CorrelationIdMiddleware).forRoutes('*');
+  }
+}
