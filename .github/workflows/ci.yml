@@ -238,34 +238,6 @@ jobs:
             --header "X-Correlation-Id: module-ci-${GITHUB_RUN_ID}" \
             "http://127.0.0.1:8000$GATEWAY_SMOKE_PATH" --output /dev/null
 
-      - name: Log in to GHCR
-        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Set up QEMU
-        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
-        uses: docker/setup-buildx-action@v3
-
-      - name: Publish module image
-        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
-        shell: bash
-        run: |
-          set -euo pipefail
-          image="ghcr.io/${GITHUB_REPOSITORY,,}:develop"
-          docker buildx build \
-            --platform linux/amd64,linux/arm64 \
-            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
-            --tag "$image" \
-            --push .
-
       - name: Show containers and logs on failure
         if: failure()
         run: |
@@ -278,3 +250,119 @@ jobs:
         run: |
           docker rm --force module-under-test gateway-under-test || true
           docker network rm module-gateway-integration || true
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # JOB 4: Compilación nativa multi-arquitectura (amd64 + arm64 sin QEMU)
+  # Compila cada arquitectura en su runner nativo para evitar el SIGILL de QEMU
+  # al ejecutar Node 26 / pnpm bajo emulación arm64.
+  # ──────────────────────────────────────────────────────────────────────────
+  publish-arch:
+    name: 🏗️ Build & Push (${{ matrix.platform }})
+    needs: gateway-integration
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            safe_platform: linux-amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            safe_platform: linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - name: Checkout código fuente
+        uses: actions/checkout@v4
+
+      - name: Preparar nombre de imagen en minúsculas
+        id: image
+        shell: bash
+        run: printf 'name=ghcr.io/%s\n' "${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Compilar y publicar por digest (${{ matrix.platform }})
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          outputs: type=image,name=${{ steps.image.outputs.name }},push=true,push-by-digest=true,name-canonical=true
+
+      - name: Guardar digest (${{ matrix.safe_platform }})
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SAFE_PLATFORM: ${{ matrix.safe_platform }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$DIGEST" ]]; then
+            printf 'Falta el digest publicado para %s.\n' "$SAFE_PLATFORM" >&2
+            exit 1
+          fi
+          mkdir -p /tmp/digests
+          printf '%s\n' "$DIGEST" > "/tmp/digests/$SAFE_PLATFORM"
+
+      - name: Subir digest (${{ matrix.safe_platform }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.safe_platform }}
+          path: /tmp/digests/${{ matrix.safe_platform }}
+          if-no-files-found: error
+          retention-days: 1
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # JOB 5: Manifiesto multi-arquitectura unificado en GHCR (:develop)
+  # ──────────────────────────────────────────────────────────────────────────
+  publish-manifest:
+    name: 📦 Publish Multi-Arch Manifest (GHCR)
+    needs: publish-arch
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Descargar digests compilados
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digest-*
+          merge-to-root: true
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Crear y publicar manifiesto multi-arch
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tag="${image}:develop"
+          sources=()
+          for file in /tmp/digests/linux-*; do
+            digest="$(tr -d '[:space:]' < "$file")"
+            sources+=("${image}@${digest}")
+          done
+          if [[ ${#sources[@]} -ne 2 ]]; then
+            printf 'Se esperaban 2 digests y se encontraron %d.\n' "${#sources[@]}" >&2
+            exit 1
+          fi
+          docker buildx imagetools create -t "$tag" "${sources[@]}"
+          docker buildx imagetools inspect "$tag"
