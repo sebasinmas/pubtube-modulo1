@@ -1,8 +1,10 @@
 import {
   BadRequestException,
   Controller,
+  Headers,
   HttpCode,
   Inject,
+  Logger,
   Param,
   ParseUUIDPipe,
   Post,
@@ -15,6 +17,7 @@ import {
   ApiBody,
   ApiConflictResponse,
   ApiConsumes,
+  ApiHeader,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -33,6 +36,8 @@ const MAX_THUMBNAIL_SIZE_BYTES = Number(
 @ApiTags('content')
 @Controller('api/content')
 export class VideoThumbnailController {
+  private readonly logger = new Logger(VideoThumbnailController.name);
+
   constructor(
     private readonly thumbnailService: VideoThumbnailService,
     @Inject('SESSION_VALIDATOR')
@@ -47,6 +52,11 @@ export class VideoThumbnailController {
   @HttpCode(200)
   @ApiOperation({
     summary: 'Subir o reemplazar la miniatura del video (US-A3)',
+  })
+  @ApiHeader({
+    name: 'x-correlation-id',
+    required: false,
+    description: 'ID de correlación opcional para trazabilidad distribuida',
   })
   @UseInterceptors(
     FileInterceptor('file', {
@@ -82,8 +92,13 @@ export class VideoThumbnailController {
   async subirMiniatura(
     @Param('id', new ParseUUIDPipe()) id: string,
     @UploadedFile() archivo: Express.Multer.File | undefined,
+    @Headers('x-correlation-id') correlationId?: string,
   ): Promise<UploadThumbnailResponseDto> {
     await this.sessionValidator.validar();
+
+    this.logger.log(
+      `Subiendo miniatura [ContentID: ${id}] [CorrelationID: ${correlationId || 'N/A'}]`,
+    );
 
     if (!archivo) {
       throw new BadRequestException(
