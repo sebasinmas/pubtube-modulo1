@@ -259,7 +259,7 @@ jobs:
   publish-arch:
     name: 🏗️ Build & Push (${{ matrix.platform }})
     needs: gateway-integration
-    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/develop') || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -328,7 +328,7 @@ jobs:
   publish-manifest:
     name: 📦 Publish Multi-Arch Manifest (GHCR)
     needs: publish-arch
-    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/develop') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
 
     steps:
@@ -337,7 +337,7 @@ jobs:
         with:
           path: /tmp/digests
           pattern: digest-*
-          merge-to-root: true
+          merge-multiple: true
 
       - name: Log in to GHCR
         uses: docker/login-action@v3
@@ -354,13 +354,18 @@ jobs:
         run: |
           set -euo pipefail
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          tag="${image}:develop"
+          if [[ "${GITHUB_EVENT_NAME:-}" == "push" && "${GITHUB_REF:-}" == "refs/heads/develop" ]]; then
+            tag="${image}:develop"
+          else
+            tag="${image}:ci-test"
+          fi
           sources=()
-          for file in /tmp/digests/linux-*; do
+          while IFS= read -r file; do
             digest="$(tr -d '[:space:]' < "$file")"
             sources+=("${image}@${digest}")
-          done
+          done < <(find /tmp/digests -type f -name 'linux-*' | sort)
           if [[ ${#sources[@]} -ne 2 ]]; then
+            ls -laR /tmp/digests || true
             printf 'Se esperaban 2 digests y se encontraron %d.\n' "${#sources[@]}" >&2
             exit 1
           fi
