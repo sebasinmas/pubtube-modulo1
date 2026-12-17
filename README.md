@@ -376,53 +376,13 @@ pnpm run validate
 
 ### Pipeline de CI (GitHub Actions)
 
-El pipeline está diseñado bajo un principio de **alta eficiencia y mínimo cómputo** en GitHub Actions:
+- **Calidad y Gateway M4** se comprueban en pushes y PR hacia `main` o `develop`, y en ejecuciones manuales. Gateway requiere que calidad pase.
+- **Integración interna** ejecuta PostgreSQL, Garage y RabbitMQ de prueba, migraciones Drizzle y la suite E2E. Se ejecuta en pushes a `develop` o `main`, PR hacia `main` y ejecuciones manuales.
+- **Publicación en GHCR** se ejecuta en pushes a `develop` que pasan ambos jobs de integración. Compila en runners nativos AMD64 y ARM64, prueba cada imagen descargada por digest y promueve el índice validado a `:develop`.
 
-- **`develop` y PRs iterativos**: ejecuta un único runner unificado de calidad y compilación (~30-40s), evitando levantar múltiples VMs redundantes.
-- **`main` (Gate de Producción)**: exige además la suite completa de pruebas de integración (`pnpm run test:integration` con Docker en memoria) antes de permitir cualquier merge.
+Para la protección de `main`, exigir los checks `📦 Quality & Tests` y `🧪 Integration Tests (Required for main)`. Para los PR hacia `develop`, exigir `📦 Quality & Tests`.
 
-```
-Push / PR
-    │
-    ▼
-┌─────────────────────────────────────────────────────────────┐
-│  📦 Quality & Build (1 solo runner ~35s)                     │
-│  ├─ Prettier (formato)                                      │
-│  ├─ oxlint (linting estructural fail-fast)                  │
-│  ├─ madge (detección de ciclos)                             │
-│  ├─ tsc (typecheck estricto)                                │
-│  ├─ ESLint (reglas semánticas)                              │
-│  ├─ Vitest (tests unitarios)                                │
-│  └─ NestJS Build (verificación de compilación de prod)      │
-└──────────────────────────────┬──────────────────────────────┘
-                               │
-            ¿Es PR hacia main o push a main?
-                               │
-                    ┌──────────┴──────────┐
-                   SÍ                     NO
-                    │                     │
-                    ▼                     ▼
-┌──────────────────────────────────────┐  ✅ Fin del CI
-│ 🧪 Integration Tests (~40s)          │  (Ahorro de cómputo en develop)
-│ ├─ Docker Compose (tmpfs Postgres    │
-│ │   + Garage)                        │
-│ ├─ Drizzle Migrations                │
-│ └─ Vitest E2E Suite                  │
-└──────────────────────────────────────┘
-                    │
-                    ▼
-     ✅ Requisito obligatorio para main
-```
-
-**Configurar Branch Protection en GitHub:**
-
-- **Para la rama `main`:**
-  En `Settings > Branches > Branch protection rules`, exigir los checks:
-  1. `📦 Quality & Build`
-  2. `🧪 Integration Tests (Required for main)`
-     _(Ningún Pull Request puede mergearse a `main` sin pasar ambos checks)._
-- **Para la rama `develop`:**
-  Exigir el check: `📦 Quality & Build`.
+El [contrato de publicación de M1](docs/publicacion-m1.md) detalla la verificación de imágenes, la configuración del integrador M4 y las migraciones.
 
 ---
 
