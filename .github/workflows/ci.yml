@@ -8,14 +8,13 @@ on:
     types: [opened, synchronize, reopened]
   workflow_dispatch:
 
-# Cancela ejecuciones anteriores del mismo branch/PR para optimizar uso de runners
+# La promoción de develop tiene su propia cola y no debe cancelarse al recibir un push.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.run_id || 'checks' }}
   cancel-in-progress: true
 
 permissions:
   contents: read
-  packages: write
 
 env:
   NODE_VERSION: '26'
@@ -71,13 +70,16 @@ jobs:
 
   # ──────────────────────────────────────────────────────────────────────────
   # JOB 2: Tests de Integración Interna (PostgreSQL + Garage en memoria + E2E)
-  # Se ejecuta antes de mergear/aceptar hacia main (PRs o push a main).
+  # También es obligatoria antes de publicar desde develop.
   # ──────────────────────────────────────────────────────────────────────────
   integration-tests:
     name: 🧪 Integration Tests (Required for main)
     runs-on: ubuntu-24.04
     needs: quality-and-build
-    if: github.base_ref == 'main' || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    if: >-
+      github.base_ref == 'main' || github.ref == 'refs/heads/main' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/develop')
 
     steps:
       - name: Checkout código fuente
@@ -101,9 +103,7 @@ jobs:
         run: pnpm run test:integration
 
   # ──────────────────────────────────────────────────────────────────────────
-  # JOB 3: Integración con Gateway (M4) y Publicación en GHCR
-  # Orden: pruebas (needs: quality-and-build) → integración con Gateway → publicación.
-  # El push a GHCR ocurre únicamente si todo pasó y el evento fue push a develop.
+  # JOB 3: Integración con Gateway (M4), en paralelo con la integración interna.
   # ──────────────────────────────────────────────────────────────────────────
   gateway-integration:
     name: 🌐 Gateway Integration & Publish
@@ -258,11 +258,14 @@ jobs:
   # ──────────────────────────────────────────────────────────────────────────
   publish-arch:
     name: 🏗️ Build & Push (${{ matrix.platform }})
-    needs: gateway-integration
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/develop') || github.event_name == 'workflow_dispatch'
+    needs: [integration-tests, gateway-integration]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.repository == 'sebasinmas/pubtube-modulo1'
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
-      matrix:
+      matrix: &native-platforms
         include:
           - platform: linux/amd64
             safe_platform: linux-amd64
@@ -297,7 +300,9 @@ jobs:
         with:
           context: .
           platforms: ${{ matrix.platform }}
-          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
           outputs: type=image,name=${{ steps.image.outputs.name }},push=true,push-by-digest=true,name-canonical=true
 
       - name: Guardar digest (${{ matrix.safe_platform }})
@@ -307,8 +312,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -z "$DIGEST" ]]; then
-            printf 'Falta el digest publicado para %s.\n' "$SAFE_PLATFORM" >&2
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            printf 'Digest inválido para %s.\n' "$SAFE_PLATFORM" >&2
             exit 1
           fi
           mkdir -p /tmp/digests
@@ -321,15 +326,20 @@ jobs:
           path: /tmp/digests/${{ matrix.safe_platform }}
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
 
   # ──────────────────────────────────────────────────────────────────────────
-  # JOB 5: Manifiesto multi-arquitectura unificado en GHCR (:develop)
+  # JOB 5: Manifiesto candidato en GHCR, aislado por ejecución e intento
   # ──────────────────────────────────────────────────────────────────────────
   publish-manifest:
     name: 📦 Publish Multi-Arch Manifest (GHCR)
     needs: publish-arch
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/develop') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    outputs:
+      image: ${{ steps.index.outputs.image }}
+      digest: ${{ steps.index.outputs.digest }}
 
     steps:
       - name: Descargar digests compilados
@@ -349,25 +359,154 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Crear y publicar manifiesto multi-arch
+      - name: Publicar y verificar el manifiesto candidato
+        id: index
         shell: bash
         run: |
           set -euo pipefail
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          if [[ "${GITHUB_EVENT_NAME:-}" == "push" && "${GITHUB_REF:-}" == "refs/heads/develop" ]]; then
-            tag="${image}:develop"
-          else
-            tag="${image}:ci-test"
-          fi
+          candidate="$image:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           sources=()
-          while IFS= read -r file; do
-            digest="$(tr -d '[:space:]' < "$file")"
-            sources+=("${image}@${digest}")
-          done < <(find /tmp/digests -type f -name 'linux-*' | sort)
-          if [[ ${#sources[@]} -ne 2 ]]; then
-            ls -laR /tmp/digests || true
-            printf 'Se esperaban 2 digests y se encontraron %d.\n' "${#sources[@]}" >&2
+          for platform in linux-amd64 linux-arm64; do
+            digest="$(cat "/tmp/digests/$platform")"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            sources+=("$image@$digest")
+          done
+          docker buildx imagetools create --metadata-file "$RUNNER_TEMP/index.json" \
+            -t "$candidate" "${sources[@]}"
+          digest="$(jq -er '."containerimage.descriptor".digest' "$RUNNER_TEMP/index.json")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker buildx imagetools inspect --raw "$candidate" > "$RUNNER_TEMP/index.raw"
+          [[ "sha256:$(sha256sum "$RUNNER_TEMP/index.raw" | cut -d ' ' -f1)" == "$digest" ]]
+          jq -e '[.manifests[].platform | select(.os == "linux") | .architecture]
+            | sort == ["amd64", "arm64"]' "$RUNNER_TEMP/index.raw"
+          printf 'image=%s\ndigest=%s\n' "$image" "$digest" >> "$GITHUB_OUTPUT"
+
+  smoke-image:
+    name: 🧪 Smoke de GHCR (${{ matrix.platform }})
+    needs: publish-manifest
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix: *native-platforms
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: m1-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Descargar por digest y verificar metadatos
+        env:
+          IMAGE_REF: ${{ needs.publish-manifest.outputs.image }}@${{ needs.publish-manifest.outputs.digest }}
+          PLATFORM: ${{ matrix.platform }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull --platform "$PLATFORM" "$IMAGE_REF"
+          docker image inspect "$IMAGE_REF" | jq -e \
+            --arg ref "$IMAGE_REF" --arg platform "$PLATFORM" --arg sha "$GITHUB_SHA" \
+            --arg source "https://github.com/$GITHUB_REPOSITORY" '
+            length == 1 and (.[0] |
+              (.Os + "/" + .Architecture) == $platform and
+              (.RepoDigests | index($ref) != null) and
+              .Config.Labels["org.opencontainers.image.revision"] == $sha and
+              .Config.Labels["org.opencontainers.image.source"] == $source)'
+
+      - name: Arrancar dependencias, migrar y comprobar salud HTTP
+        env:
+          IMAGE_REF: ${{ needs.publish-manifest.outputs.image }}@${{ needs.publish-manifest.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          compose=(docker compose -f docker-compose.test.yml --env-file .env.test)
+          "${compose[@]}" up -d --wait --wait-timeout 120
+          "${compose[@]}" run --rm --build garage-setup-test
+          pnpm exec dotenvx run -f .env.test -- pnpm run db:migrate
+          docker run -d --init --pull never --name "$COMPOSE_PROJECT_NAME" \
+            --network "${COMPOSE_PROJECT_NAME}_module1-test-net" -p 127.0.0.1::8000 \
+            --env-file .env.test -e PORT=8000 \
+            -e DATABASE_URL= -e POSTGRES_HOST=db-test -e POSTGRES_PORT=5432 \
+            -e MINIO_ENDPOINT=garage-test -e MINIO_PORT=3900 \
+            -e RABBITMQ_HOST=rabbitmq-test -e RABBITMQ_PORT=5672 "$IMAGE_REF"
+          address="$(docker port "$COMPOSE_PROJECT_NAME" 8000/tcp)"
+          for attempt in {1..30}; do
+            if curl -fsS --max-time 3 "http://$address/api/content/health" |
+              jq -e '.status == "ok" and .service == "pubtube-modulo1" and .rabbitmq == "up"'; then
+              exit 0
+            fi
+            sleep 2
+          done
+          printf 'Falló el healthcheck HTTP de %s.\n' "$IMAGE_REF" >&2
+          exit 1
+
+      - name: Mostrar logs ante un fallo
+        if: failure()
+        run: |
+          docker logs "$COMPOSE_PROJECT_NAME" || true
+          docker compose -f docker-compose.test.yml --env-file .env.test logs
+
+      - name: Limpiar contenedor, dependencias y red
+        if: always()
+        run: |
+          docker rm -f "$COMPOSE_PROJECT_NAME" || true
+          docker compose -f docker-compose.test.yml --env-file .env.test --profile setup down -v
+
+  promote-develop:
+    name: 📦 Promover manifiesto validado a develop
+    needs: [publish-manifest, smoke-image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: ghcr-pubtube-modulo1-develop
+      queue: max
+
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Promover solo la revisión vigente y comprobar el digest final
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ needs.publish-manifest.outputs.image }}
+          DIGEST: ${{ needs.publish-manifest.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          head="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/develop" --jq '.object.sha')"
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            printf 'develop avanzó a %s. Se omitió la promoción de %s.\n' "$head" "$GITHUB_SHA" >&2
             exit 1
           fi
-          docker buildx imagetools create -t "$tag" "${sources[@]}"
-          docker buildx imagetools inspect "$tag"
+          docker buildx imagetools create -t "$IMAGE:develop" "$IMAGE@$DIGEST"
+          digest="$(docker buildx imagetools inspect --raw "$IMAGE:develop" | sha256sum | cut -d ' ' -f1)"
+          [[ "sha256:$digest" == "$DIGEST" ]]
+          printf 'Imagen validada: %s@%s\n\nRevisión OCI: %s\n' \
+            "$IMAGE" "$DIGEST" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

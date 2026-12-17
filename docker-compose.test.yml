@@ -43,7 +43,15 @@ services:
     tmpfs:
       - /var/lib/rabbitmq:rw,size=256m
     healthcheck:
-      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'check_port_connectivity']
+      # Usa el mismo usuario del broker para evitar crear la cookie Erlang como root.
+      test:
+        [
+          'CMD',
+          'docker-entrypoint.sh',
+          'rabbitmq-diagnostics',
+          '-q',
+          'check_port_connectivity',
+        ]
       interval: 3s
       timeout: 10s
       retries: 20
