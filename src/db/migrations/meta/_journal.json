@@ -5,7 +5,7 @@
     {
       "idx": 0,
       "version": "7",
-      "when": 1796421736181,
+      "when": 1788910536131,
       "tag": "0000_initial_schema",
       "breakpoints": true
     },
@@ -14,6 +14,13 @@
       "version": "7",
       "when": 1796869465829,
       "tag": "0001_outbox_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797534714998,
+      "tag": "0002_video_schema_repair",
       "breakpoints": true
     }
   ]
