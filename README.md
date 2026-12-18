@@ -69,9 +69,11 @@ borrador ──(metadata válida)──► listo ──(fecha futura)──► p
 
 ### Eventos
 
-Todos los eventos se envuelven en un `EventEnvelope` (`id`, `type`, `version`, `timestamp`, `correlationId`, `causationId`, `source: module1-content`, `payload`). Los contratos JSON Schema están en [`docs/contratos/`](docs/contratos/).
+Todos los eventos se envuelven en un `EventEnvelope` (`id`, `type`, `version`, `timestamp`, `correlationId`, `causationId`, `source: module-1`, `payload`). Los contratos JSON Schema están en [`docs/contratos/`](docs/contratos/).
 
 M1 **solo publica**, en el exchange topic durable `pubtube.events` (el `type` es la routing key): `m1.video.uploaded`, `m1.metadata.updated` y `m1.video.published`. Las colas y bindings pertenecen a los consumidores.
+
+`m1.video.uploaded` y `m1.metadata.updated` usan el contrato v2 e incluyen `payload.ownerId`, el `sub` de la sesión autenticada. La identidad debe llegar en `request.user.sub` desde el adaptador de autenticación externo. Los contenidos previos sin propietario permanecen sin atribución y las operaciones que emitirían esos eventos responden `UNAUTHORIZED`; ver [`ownership-events-v2.md`](docs/contratos/ownership-events-v2.md).
 
 El evento se guarda en la tabla `outbox_events` en la misma transacción que el cambio y un relay lo envía después del commit. Si RabbitMQ no está, la API sigue respondiendo y los eventos quedan pendientes. La entrega es *at-least-once*: los consumidores deben deduplicar por `id`. Un mensaje que no llega a ninguna cola no se da por publicado.
 

@@ -9,6 +9,7 @@ import { eq } from 'drizzle-orm';
 import { metadataVersions, videos } from '../../../db/schema.js';
 import type { DrizzleDb } from '../../../db/types.js';
 import { MessageBrokerService } from '../../../infrastructure/messaging/message-broker.service.js';
+import { propietarioNoVerificado } from '../video.errors.js';
 
 export interface MetadataPayload {
   title: string;
@@ -52,6 +53,9 @@ export class VideoStateService {
         .limit(1);
 
       if (!video) throw new NotFoundException('Video no encontrado');
+      if (!video.owner_id || video.owner_id.trim().length === 0) {
+        throw propietarioNoVerificado();
+      }
       if (video.status !== 'borrador') {
         throw new ConflictException(
           'Solo se puede marcar como listo un video en borrador',
@@ -77,6 +81,7 @@ export class VideoStateService {
         'm1.metadata.updated',
         {
           contentId,
+          ownerId: video.owner_id,
           version: 1,
           title: metadata.title,
           tags: metadata.tags || [],
@@ -86,7 +91,7 @@ export class VideoStateService {
             ? { description: metadata.description }
             : {}),
         },
-        { correlationId, tx },
+        { correlationId, tx, eventVersion: 2 },
       );
     });
 

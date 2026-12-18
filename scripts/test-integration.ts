@@ -1,4 +1,4 @@
-import { execSync, spawn } from 'node:child_process';
+import { execSync } from 'node:child_process';
 import * as dotenv from 'dotenv';
 import { resolve } from 'node:path';
 
@@ -57,21 +57,11 @@ async function run(): Promise<void> {
     console.log(
       '\n🧪 3/3: Ejecutando suite de pruebas de integración con Vitest...',
     );
-    exitCode = await new Promise<number>((res) => {
-      const vitestProcess = spawn(
-        'pnpm',
-        ['exec', 'vitest', 'run', '--config', './vitest.config.e2e.ts'],
-        {
-          stdio: 'inherit',
-          env: {
-            ...process.env,
-          },
-        },
-      );
-
-      vitestProcess.on('close', (code) => {
-        res(code ?? 0);
-      });
+    execSync('pnpm exec vitest run --config ./vitest.config.e2e.ts', {
+      stdio: 'inherit',
+      env: {
+        ...process.env,
+      },
     });
   } catch (error) {
     console.error(

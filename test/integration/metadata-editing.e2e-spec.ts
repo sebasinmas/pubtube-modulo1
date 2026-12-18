@@ -1,6 +1,8 @@
 import '@dotenvx/dotenvx/config';
 
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { Ajv } from 'ajv';
 import { fileURLToPath } from 'node:url';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -28,9 +30,15 @@ import * as schema from '../../src/db/schema.js';
  */
 
 const EVENTO_METADATA_ACTUALIZADA = 'm1.metadata.updated';
+const validarContratoMetadata = new Ajv({ allErrors: true }).compile(
+  JSON.parse(
+    readFileSync('docs/contratos/metadata.updated.schema.json', 'utf8'),
+  ) as object,
+);
 const CLAVES_PAYLOAD_ESPERADAS = [
   'contentId',
   'description',
+  'ownerId',
   'status',
   'tags',
   'title',
@@ -39,6 +47,7 @@ const CLAVES_PAYLOAD_ESPERADAS = [
 ];
 const CLAVES_PAYLOAD_SIN_DESCRIPCION = [
   'contentId',
+  'ownerId',
   'status',
   'tags',
   'title',
@@ -68,6 +77,7 @@ const METADATA_V2: MetadataPayload = {
   tags: ['nestjs', 'backend', 'typescript'],
   visibility: 'public',
 };
+const OWNER_ID = 'integration-owner-anonimo-01';
 
 /**
  * Valores por defecto idénticos a los de `docker-compose.test.yml`. Solo se
@@ -126,7 +136,7 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
   const videosCreados: string[] = [];
 
   /** Video "borrador" insertado directo con Drizzle (respeta la FK de metadata_versions). */
-  async function crearVideoBorrador() {
+  async function crearVideoBorrador(ownerId: string | null = OWNER_ID) {
     const sufijo = randomUUID();
     const [video] = await db
       .insert(schema.videos)
@@ -136,6 +146,7 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
         object_key: `e2e/${sufijo}.mp4`,
         minio_upload_id: `upload-${sufijo}`,
         size_bytes: 1_048_576,
+        owner_id: ownerId,
       })
       .returning();
     videosCreados.push(video.id);
@@ -489,8 +500,11 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
       expect(respuesta.status).toBe(200);
 
       expect(await eventosMetadataActualizada(video.id)).toHaveLength(1);
-      const [{ routingKey, envelope }] = await escucha.esperar(video.id);
+      const [{ routingKey, properties, envelope }] = await escucha.esperar(
+        video.id,
+      );
       expect(routingKey).toBe(EVENTO_METADATA_ACTUALIZADA);
+      expect(properties.correlationId).toBe(correlationId);
       // Solo se publica lo ya confirmado: la versión existe al recibirlo.
       expect(await obtenerVersiones(video.id)).toHaveLength(1);
 
@@ -499,6 +513,7 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
       );
       expect(envelope.payload).toStrictEqual({
         contentId: video.id,
+        ownerId: OWNER_ID,
         version: 1,
         title: METADATA_V1.title,
         tags: METADATA_V1.tags,
@@ -509,10 +524,13 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
 
       expect(envelope).toMatchObject({
         type: EVENTO_METADATA_ACTUALIZADA,
+        version: 2,
         source: 'module-1',
         correlationId,
         causationId: null,
       });
+      expect(validarContratoMetadata(envelope)).toBe(true);
+      expect(validarContratoMetadata.errors ?? []).toEqual([]);
       expect(envelope.id).toMatch(/^[0-9a-f-]{36}$/);
       expect(new Date(envelope.timestamp).toISOString()).toBe(
         envelope.timestamp,
@@ -530,6 +548,7 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
       expect(eventos.map((e) => e.payload.version)).toEqual([1, 2]);
       expect(eventos[1].payload).toStrictEqual({
         contentId: video.id,
+        ownerId: OWNER_ID,
         version: 2,
         title: METADATA_V2.title,
         tags: METADATA_V2.tags,
@@ -558,12 +577,23 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
       );
       expect(envelope.payload).toStrictEqual({
         contentId: video.id,
+        ownerId: OWNER_ID,
         version: 1,
         title: 'Solo lo obligatorio',
         tags: [],
         visibility: 'unlisted',
         status: 'listo',
       });
+    });
+
+    it('rechaza contenido legado sin propietario sin persistir metadata ni publicar', async () => {
+      const video = await crearVideoBorrador(null);
+
+      const respuesta = await putMetadata(video.id, METADATA_V1);
+
+      expect(respuesta.status).toBe(401);
+      expect(respuesta.body).toMatchObject({ error: 'UNAUTHORIZED' });
+      await afirmarSinEfectosSecundarios(video.id);
     });
   });
 });

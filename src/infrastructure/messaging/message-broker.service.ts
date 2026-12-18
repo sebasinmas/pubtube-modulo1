@@ -71,7 +71,7 @@ export class MessageBrokerService implements OnApplicationShutdown {
     const envelope: EventEnvelope<T> = {
       id: randomUUID(),
       type: eventType,
-      version: EVENT_VERSION,
+      version: context.eventVersion ?? EVENT_VERSION,
       timestamp: new Date().toISOString(),
       correlationId,
       causationId,

@@ -4,6 +4,7 @@ import {
   UnauthorizedException,
   ValidationPipe,
 } from '@nestjs/common';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { Test } from '@nestjs/testing';
 import { GetBucketCorsCommand } from '@aws-sdk/client-s3';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -43,6 +44,12 @@ describe('Compatibilidad M1 ↔ Gateway M4 / M3 / PubTube-ui (Fase 7)', () => {
     }).compile();
 
     app = moduleRef.createNestApplication();
+    app.use(((request: Request, _response: Response, next: NextFunction) => {
+      (request as Request & { user?: { sub: string } }).user = {
+        sub: 'user-1',
+      };
+      next();
+    }) as RequestHandler);
     app.enableCors({
       origin: true,
       exposedHeaders: ['x-correlation-id'],
@@ -352,6 +359,8 @@ describe('Compatibilidad M1 ↔ Gateway M4 / M3 / PubTube-ui (Fase 7)', () => {
         }
         return Promise.resolve(true);
       },
+      obtenerIdentidad: () =>
+        Promise.resolve({ sub: 'usuario-gateway-prueba' }),
     };
 
     const mod = await Test.createTestingModule({

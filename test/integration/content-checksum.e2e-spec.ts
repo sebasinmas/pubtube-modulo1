@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { Ajv } from 'ajv';
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import {
   AbortMultipartUploadCommand,
   HeadObjectCommand,
@@ -38,6 +39,7 @@ const validarVideoUploaded = new Ajv({ allErrors: true }).compile(
 );
 
 describe('US-A5 — checksum e integridad de carga', () => {
+  const OWNER_ID = 'integration-owner-anonimo-01';
   let app: INestApplication;
   let db: DrizzleDb;
   let minio: MinioService;
@@ -51,6 +53,12 @@ describe('US-A5 — checksum e integridad de carga', () => {
     }).compile();
 
     app = moduleRef.createNestApplication();
+    app.use(((request: Request, _response: Response, next: NextFunction) => {
+      (request as Request & { user?: { sub: string } }).user = {
+        sub: OWNER_ID,
+      };
+      next();
+    }) as RequestHandler);
     await app.init();
 
     db = app.get('DATABASE_CONNECTION');

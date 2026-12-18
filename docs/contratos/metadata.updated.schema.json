@@ -15,7 +15,8 @@
     },
     "version": {
       "type": "integer",
-      "description": "Versión del esquema del payload."
+      "const": 2,
+      "description": "Versión 2: el payload incluye el propietario verificable."
     },
     "timestamp": {
       "type": "string",
@@ -42,6 +43,11 @@
         "contentId": {
           "type": "string",
           "description": "ID único del contenido en la base de datos."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Sub de la sesión autenticada que creó el contenido; se obtiene del propietario persistido."
         },
         "version": {
           "type": "integer",
@@ -70,7 +76,7 @@
           "description": "Descripción opcional del video."
         }
       },
-      "required": ["contentId", "version", "title", "tags", "visibility"]
+      "required": ["contentId", "ownerId", "version", "title", "tags", "visibility"]
     }
   },
   "required": [

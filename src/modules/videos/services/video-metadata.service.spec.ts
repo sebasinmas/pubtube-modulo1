@@ -7,7 +7,7 @@ import {
   vi,
   type Mock,
 } from 'vitest';
-import { NotFoundException } from '@nestjs/common';
+import { NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { desc } from 'drizzle-orm';
 import { metadataVersions } from '../../../db/schema.js';
 import type { DrizzleDb } from '../../../db/types.js';
@@ -17,6 +17,7 @@ import { VideoStatus, VideoVisibility } from '../video.entity.js';
 import { UpdateMetadataDto } from '../dto/update-metadata.dto.js';
 
 type FilaMetadata = typeof metadataVersions.$inferSelect;
+const OWNER_ID = 'usuario-pruebas-01';
 
 interface MockDbOptions {
   /** Resultados de cada SELECT en orden de ejecución (se resuelven en .limit()) */
@@ -127,7 +128,7 @@ describe('VideoMetadataService.actualizarMetadatos', () => {
       tags: ['educación', 'tutorial'],
     });
     const mockDb = createMockDb({
-      selects: [[{ id: 'abc', status: 'borrador' }], []],
+      selects: [[{ id: 'abc', status: 'borrador', owner_id: OWNER_ID }], []],
       insertReturn: [fila],
     });
     const service = new VideoMetadataService(
@@ -161,6 +162,7 @@ describe('VideoMetadataService.actualizarMetadatos', () => {
       'm1.metadata.updated',
       {
         contentId: 'abc',
+        ownerId: OWNER_ID,
         version: 1,
         title: 'Mi video',
         tags: ['educación', 'tutorial'],
@@ -168,14 +170,14 @@ describe('VideoMetadataService.actualizarMetadatos', () => {
         status: 'listo',
         description: 'Una descripción',
       },
-      { correlationId: 'corr-1', tx: mockDb },
+      { correlationId: 'corr-1', tx: mockDb, eventVersion: 2 },
     );
   });
 
   it('incrementa la versión cuando ya existen metadatos', async () => {
     const fila = filaBase({ version: 3 });
     const mockDb = createMockDb({
-      selects: [[{ id: 'abc' }], [{ version: 2 }]],
+      selects: [[{ id: 'abc', owner_id: OWNER_ID }], [{ version: 2 }]],
       insertReturn: [fila],
     });
     const service = new VideoMetadataService(
@@ -199,9 +201,29 @@ describe('VideoMetadataService.actualizarMetadatos', () => {
     });
     expect(mockBroker.publish).toHaveBeenCalledWith(
       'm1.metadata.updated',
-      expect.objectContaining({ version: 3 }),
+      expect.objectContaining({ ownerId: OWNER_ID, version: 3 }),
       expect.any(Object),
     );
+  });
+
+  it('rechaza contenido legado sin propietario sin guardar metadata ni emitir evento', async () => {
+    const mockDb = createMockDb({
+      selects: [[{ id: 'abc', status: 'borrador', owner_id: null }]],
+    });
+    const service = new VideoMetadataService(
+      mockDb as unknown as DrizzleDb,
+      mockBroker as unknown as MessageBrokerService,
+    );
+
+    await expect(
+      service.actualizarMetadatos('abc', {
+        title: 'Mi video',
+        visibility: VideoVisibility.PUBLIC,
+      }),
+    ).rejects.toThrow(UnauthorizedException);
+
+    expect(mockDb.insert).not.toHaveBeenCalled();
+    expect(mockBroker.publish).not.toHaveBeenCalled();
   });
 
   it('lanza NotFoundException si el video no existe', async () => {

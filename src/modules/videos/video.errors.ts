@@ -1,5 +1,17 @@
+import { UnauthorizedException } from '@nestjs/common';
+
 /** Código SQLSTATE de PostgreSQL para violación de restricción única. */
 const PG_UNIQUE_VIOLATION = '23505';
+
+/** Contenido legado cuya identidad de propietario no puede verificarse. */
+export function propietarioNoVerificado(): UnauthorizedException {
+  return new UnauthorizedException({
+    statusCode: 401,
+    error: 'UNAUTHORIZED',
+    message:
+      'No se puede modificar ni emitir eventos para contenido sin propietario verificado',
+  });
+}
 
 /*
   Se lanza cuando el checksum de un contenido ya pertenece a otro video.

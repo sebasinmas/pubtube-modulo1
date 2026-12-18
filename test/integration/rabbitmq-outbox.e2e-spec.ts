@@ -75,6 +75,7 @@ describe('Outbox y RabbitMQ: caída del broker y atomicidad', () => {
       object_key: `e2e/${id}.mp4`,
       minio_upload_id: `upload-${id}`,
       size_bytes: 1024,
+      owner_id: 'integration-outbox-owner',
     });
     videosCreados.push(id);
     return id;

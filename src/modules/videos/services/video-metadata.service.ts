@@ -9,6 +9,7 @@ import {
   ContentNotFoundErrorDto,
   MetadataVersionItemDto,
 } from '../dto/content-history.dto.js';
+import { propietarioNoVerificado } from '../video.errors.js';
 import {
   VideoMetadata,
   VideoStatus,
@@ -49,6 +50,9 @@ export class VideoMetadataService {
       if (!video) {
         throw new NotFoundException('Video no encontrado');
       }
+      if (!video.owner_id || video.owner_id.trim().length === 0) {
+        throw propietarioNoVerificado();
+      }
 
       if (video.status === 'borrador') {
         await tx
@@ -86,6 +90,7 @@ export class VideoMetadataService {
         'm1.metadata.updated',
         {
           contentId,
+          ownerId: video.owner_id,
           version: fila.version,
           title: fila.title,
           tags: fila.tags ?? [],
@@ -95,7 +100,7 @@ export class VideoMetadataService {
             ? { description: fila.description }
             : {}),
         },
-        { correlationId, tx },
+        { correlationId, tx, eventVersion: 2 },
       );
 
       return fila;

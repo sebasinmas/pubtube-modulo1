@@ -24,6 +24,7 @@ const crearVideoRowFixture = (overrides: Partial<VideoRow> = {}): VideoRow => ({
   size_bytes: 1024,
   checksum_sha256: null,
   checksum_declarado: null,
+  owner_id: 'usuario-pruebas-01',
   created_at: new Date('2026-01-01T00:00:00.000Z'),
   ...overrides,
 });
@@ -56,6 +57,7 @@ describe('VideoMetadataController', () => {
   };
   let mockSessionValidator: {
     validar: Mock<SessionValidator['validar']>;
+    obtenerIdentidad: Mock<SessionValidator['obtenerIdentidad']>;
   };
   let mockContentQueryService: {
     obtenerContenidos: Mock<ContentQueryService['obtenerContenidos']>;
@@ -110,6 +112,9 @@ describe('VideoMetadataController', () => {
 
     mockSessionValidator = {
       validar: vi.fn<SessionValidator['validar']>().mockResolvedValue(true),
+      obtenerIdentidad: vi
+        .fn<SessionValidator['obtenerIdentidad']>()
+        .mockResolvedValue({ sub: 'usuario-pruebas-01' }),
     };
 
     const mockStateService: {
