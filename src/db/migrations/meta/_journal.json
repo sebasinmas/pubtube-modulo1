@@ -5,7 +5,7 @@
     {
       "idx": 0,
       "version": "7",
-      "when": 1796421736181,
+      "when": 1788910536131,
       "tag": "0000_initial_schema",
       "breakpoints": true
     },
@@ -19,8 +19,15 @@
     {
       "idx": 2,
       "version": "7",
-      "when": 1797617284083,
-      "tag": "0002_grey_human_torch",
+      "when": 1797534714998,
+      "tag": "0002_video_schema_repair",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797621288598,
+      "tag": "0003_hard_human_robot",
       "breakpoints": true
     }
   ]

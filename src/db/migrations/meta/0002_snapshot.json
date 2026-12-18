@@ -1,5 +1,5 @@
 {
-  "id": "edbe273e-2392-4cfe-82cf-2b33dc26b2f1",
+  "id": "aae69384-f063-4bfd-b97f-e32067ce2fd6",
   "prevId": "3d5ea4c5-ba5d-4edf-97d1-8f99aed245da",
   "version": "7",
   "dialect": "postgresql",
@@ -252,12 +252,6 @@
         "checksum_declarado": {
           "name": "checksum_declarado",
           "type": "varchar(64)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "owner_id": {
-          "name": "owner_id",
-          "type": "text",
           "primaryKey": false,
           "notNull": false
         },
