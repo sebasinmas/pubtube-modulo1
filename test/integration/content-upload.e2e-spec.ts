@@ -4,6 +4,7 @@ import request from 'supertest';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { eq } from 'drizzle-orm';
 import { AppModule } from '../../src/app.module.js';
 import { videos } from '../../src/db/schema.js';
@@ -23,6 +24,7 @@ import { escucharEventos, type Escucha } from './helpers/eventos.js';
  */
 
 describe('POST /api/content — flujo real de subida (US-A1)', () => {
+  const OWNER_ID = 'integration-owner-anonimo-01';
   let app: INestApplication;
   let db: DrizzleDb;
   let escucha: Escucha;
@@ -34,6 +36,12 @@ describe('POST /api/content — flujo real de subida (US-A1)', () => {
     }).compile();
 
     app = moduleRef.createNestApplication();
+    app.use(((request: Request, _response: Response, next: NextFunction) => {
+      (request as Request & { user?: { sub: string } }).user = {
+        sub: OWNER_ID,
+      };
+      next();
+    }) as RequestHandler);
     await app.init();
 
     db = app.get('DATABASE_CONNECTION');
@@ -101,12 +109,13 @@ describe('POST /api/content — flujo real de subida (US-A1)', () => {
     });
     expect(envelope).toMatchObject({
       type: 'm1.video.uploaded',
-      version: 1,
+      version: 2,
       correlationId,
       causationId: null,
       source: 'module-1',
       payload: {
         contentId: uploadSessionId,
+        ownerId: OWNER_ID,
         checksum: checksumEsperado,
         storageUrl: `s3://${process.env.MINIO_BUCKET_CONTENT ?? 'videos'}/${uploadSessionId}/integration-test.mp4`,
         sizeBytes: contenidoFalso.length,
@@ -125,6 +134,7 @@ describe('POST /api/content — flujo real de subida (US-A1)', () => {
 
     expect(row).toBeTruthy();
     expect(row.status).toBe('borrador');
+    expect(row.owner_id).toBe(OWNER_ID);
     expect(row.size_bytes).toBe(contenidoFalso.length);
     expect(row.checksum_sha256).toBe(checksumEsperado);
   }, 30_000);

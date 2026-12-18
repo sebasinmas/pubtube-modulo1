@@ -38,6 +38,8 @@ export const videos = pgTable(
     size_bytes: bigint('size_bytes', { mode: 'number' }).notNull(),
     checksum_sha256: varchar('checksum_sha256', { length: 64 }),
     checksum_declarado: varchar('checksum_declarado', { length: 64 }),
+    // NULL conserva el estado de contenidos previos sin propietario verificable.
+    owner_id: text('owner_id'),
     created_at: timestamp('created_at', { mode: 'date' })
       .defaultNow()
       .notNull(),

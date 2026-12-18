@@ -3,6 +3,7 @@ import {
   BadRequestException,
   ConflictException,
   NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import {
   VideoStateService,
@@ -17,13 +18,26 @@ import type { MessageBrokerService } from '../../../infrastructure/messaging/mes
 const NOW = new Date('2026-06-15T12:00:00.000Z');
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 const VIDEO_ID = '123e4567-e89b-12d3-a456-426614174000';
+const OWNER_ID = 'usuario-pruebas-01';
 
 /**
  * Transacción Drizzle falsa que expone cada eslabón de las cadenas
  * select().from().where().for().limit() y update().set().where().
  */
-function createMockDb(video: { id: string; status: VideoStatusValue } | null) {
-  const selectLimit = vi.fn().mockResolvedValue(video ? [video] : []);
+function createMockDb(
+  video: {
+    id: string;
+    status: VideoStatusValue;
+    owner_id?: string | null;
+  } | null,
+) {
+  const videoRow = video
+    ? {
+        ...video,
+        owner_id: video.owner_id === undefined ? OWNER_ID : video.owner_id,
+      }
+    : null;
+  const selectLimit = vi.fn().mockResolvedValue(videoRow ? [videoRow] : []);
   const selectFor = vi.fn().mockReturnValue({ limit: selectLimit });
   const updateWhere = vi.fn().mockResolvedValue(undefined);
   const updateSet = vi.fn().mockReturnValue({ where: updateWhere });
@@ -57,7 +71,13 @@ function createMockDb(video: { id: string; status: VideoStatusValue } | null) {
   };
 }
 
-function createService(video: { id: string; status: VideoStatusValue } | null) {
+function createService(
+  video: {
+    id: string;
+    status: VideoStatusValue;
+    owner_id?: string | null;
+  } | null,
+) {
   const mocks = createMockDb(video);
   const publish: Mock<MessageBrokerService['publish']> = vi.fn();
   const service = new VideoStateService(mocks.db, {
@@ -98,13 +118,14 @@ describe('VideoStateService', () => {
         'm1.metadata.updated',
         {
           contentId: VIDEO_ID,
+          ownerId: OWNER_ID,
           version: 1,
           title: 'Mi video',
           tags: ['educación'],
           visibility: 'public',
           status: 'listo',
         },
-        { correlationId: 'corr-id', tx },
+        { correlationId: 'corr-id', tx, eventVersion: 2 },
       );
     });
 
@@ -133,9 +154,24 @@ describe('VideoStateService', () => {
 
       expect(publish).toHaveBeenCalledWith(
         'm1.metadata.updated',
-        expect.objectContaining({ tags: [] }),
-        { correlationId: undefined, tx },
+        expect.objectContaining({ tags: [], ownerId: OWNER_ID }),
+        { correlationId: undefined, tx, eventVersion: 2 },
       );
+    });
+
+    it('rechaza un video legado sin propietario antes de cambiarlo o publicar', async () => {
+      const { service, update, insert, publish } = createService({
+        id: VIDEO_ID,
+        status: 'borrador',
+        owner_id: null,
+      });
+
+      await expect(
+        service.marcarComoListo(VIDEO_ID, validMetadata),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(update).not.toHaveBeenCalled();
+      expect(insert).not.toHaveBeenCalled();
+      expect(publish).not.toHaveBeenCalled();
     });
 
     it.each([

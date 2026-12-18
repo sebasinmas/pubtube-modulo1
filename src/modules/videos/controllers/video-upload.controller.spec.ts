@@ -10,6 +10,7 @@ import {
   UnprocessableEntityException,
   PayloadTooLargeException,
   UnsupportedMediaTypeException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import {
   MENSAJE_DUPLICADO,
@@ -35,6 +36,7 @@ vi.mock('node:crypto', async (importOriginal) => ({
 }));
 
 const SESSION_ID = '11111111-1111-4111-8111-111111111111';
+const OWNER_ID = 'usuario-pruebas-01';
 const BUCKET = 'videos';
 // Transacción opaca: solo se comprueba que llega al broker.
 const TX = {} as DrizzleTx;
@@ -72,6 +74,7 @@ function videoRow(overrides: Partial<VideoRow> = {}): VideoRow {
     size_bytes: 10_485_760,
     checksum_sha256: null,
     checksum_declarado: null,
+    owner_id: OWNER_ID,
     created_at: new Date(0),
     ...overrides,
   };
@@ -110,6 +113,7 @@ describe('VideoUploadController', () => {
   };
   let sessionValidator: {
     validar: Mock<SessionValidator['validar']>;
+    obtenerIdentidad: Mock<SessionValidator['obtenerIdentidad']>;
   };
   let controller: VideoUploadController;
 
@@ -175,6 +179,9 @@ describe('VideoUploadController', () => {
     };
     sessionValidator = {
       validar: vi.fn<SessionValidator['validar']>().mockResolvedValue(true),
+      obtenerIdentidad: vi
+        .fn<SessionValidator['obtenerIdentidad']>()
+        .mockResolvedValue({ sub: OWNER_ID }),
     };
 
     controller = new VideoUploadController(
@@ -199,9 +206,21 @@ describe('VideoUploadController', () => {
         object_key: `${GENERATED_UUID}/tutorial.mp4`,
         minio_upload_id: 'upload-id-777',
         size_bytes: 10_485_760,
+        owner_id: OWNER_ID,
         checksum_declarado: null,
       });
       expect(repository.buscarPorChecksum).not.toHaveBeenCalled();
+    });
+
+    it('toma owner_id de la identidad de sesión y no del cuerpo recibido', async () => {
+      await controller.initUpload(
+        validInitPayload({ ownerId: 'usuario-suplantado' }),
+        'corr-id',
+      );
+
+      expect(repository.crearBorrador).toHaveBeenCalledWith(
+        expect.objectContaining({ owner_id: OWNER_ID }),
+      );
     });
 
     it('acepta video/quicktime (.mov)', async () => {
@@ -223,6 +242,18 @@ describe('VideoUploadController', () => {
         controller.initUpload(validInitPayload(), ''),
       ).rejects.toThrow('sin sesión');
       expect(minio.createMultipartUpload).not.toHaveBeenCalled();
+    });
+
+    it('rechaza una petición sin identidad verificada antes de crear el multipart', async () => {
+      sessionValidator.obtenerIdentidad.mockRejectedValueOnce(
+        new UnauthorizedException({ error: 'UNAUTHORIZED' }),
+      );
+
+      await expect(
+        controller.initUpload(validInitPayload(), ''),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(minio.createMultipartUpload).not.toHaveBeenCalled();
+      expect(repository.crearBorrador).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -498,12 +529,13 @@ describe('VideoUploadController', () => {
         'm1.video.uploaded',
         {
           contentId: SESSION_ID,
+          ownerId: OWNER_ID,
           checksum: CHECKSUM_CALCULADO,
           storageUrl: `s3://${BUCKET}/${SESSION_ID}/tutorial.mp4`,
           sizeBytes: 10_485_760,
           uploadedAt: expect.any(String) as string,
         },
-        { correlationId: 'corr-id', tx: TX },
+        { correlationId: 'corr-id', tx: TX, eventVersion: 2 },
       );
 
       const order = [
@@ -530,8 +562,20 @@ describe('VideoUploadController', () => {
       expect(broker.publish).toHaveBeenCalledWith(
         'm1.video.uploaded',
         expect.anything(),
-        { correlationId: GENERATED_UUID, tx: TX },
+        { correlationId: GENERATED_UUID, tx: TX, eventVersion: 2 },
       );
+    });
+
+    it('rechaza una sesión legada sin propietario antes de completar el multipart', async () => {
+      repository.buscarPorId.mockResolvedValueOnce(
+        videoRow({ owner_id: null }),
+      );
+
+      await expect(
+        controller.completeUpload(SESSION_ID, body, 'corr-id'),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(minio.completeMultipartUpload).not.toHaveBeenCalled();
+      expect(broker.publish).not.toHaveBeenCalled();
     });
 
     it('responde 404 si la sesión no existe, sin tocar el storage', async () => {
@@ -632,7 +676,7 @@ describe('VideoUploadController', () => {
       const valido = validar({
         id: '11111111-1111-4111-8111-111111111111',
         type,
-        version: 1,
+        version: 2,
         timestamp: new Date(0).toISOString(),
         correlationId: '22222222-2222-4222-8222-222222222222',
         causationId: null,

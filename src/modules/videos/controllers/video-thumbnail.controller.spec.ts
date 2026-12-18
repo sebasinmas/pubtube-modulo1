@@ -39,6 +39,7 @@ describe('VideoThumbnailController (POST /api/content/:id/thumbnail)', () => {
   };
   let mockSessionValidator: {
     validar: Mock<SessionValidator['validar']>;
+    obtenerIdentidad: Mock<SessionValidator['obtenerIdentidad']>;
   };
 
   beforeEach(async () => {
@@ -53,6 +54,9 @@ describe('VideoThumbnailController (POST /api/content/:id/thumbnail)', () => {
 
     mockSessionValidator = {
       validar: vi.fn<SessionValidator['validar']>().mockResolvedValue(true),
+      obtenerIdentidad: vi
+        .fn<SessionValidator['obtenerIdentidad']>()
+        .mockResolvedValue({ sub: 'usuario-pruebas-01' }),
     };
 
     const moduleRef = await Test.createTestingModule({

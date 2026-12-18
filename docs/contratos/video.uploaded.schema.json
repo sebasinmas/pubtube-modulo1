@@ -15,7 +15,8 @@
     },
     "version": {
       "type": "integer",
-      "description": "Versión del esquema del payload."
+      "const": 2,
+      "description": "Versión 2: el payload incluye el propietario verificable."
     },
     "timestamp": {
       "type": "string",
@@ -43,6 +44,11 @@
           "type": "string",
           "description": "ID único del contenido en la base de datos en estado borrador."
         },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Sub de la sesión autenticada que creó el contenido; coincide con el propietario persistido."
+        },
         "checksum": {
           "type": "string",
           "description": "Hash SHA-256 del archivo de video para garantizar la idempotencia."
@@ -60,7 +66,7 @@
           "description": "Momento en que finalizó la subida del archivo en ISO-8601 UTC."
         }
       },
-      "required": ["contentId", "checksum", "storageUrl"]
+      "required": ["contentId", "ownerId", "checksum", "storageUrl"]
     }
   },
   "required": [

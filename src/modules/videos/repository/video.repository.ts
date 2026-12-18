@@ -25,6 +25,7 @@ export interface CrearBorradorInput {
   object_key: string;
   minio_upload_id: string;
   size_bytes: number;
+  owner_id: string;
   checksum_declarado?: string | null;
 }
 
@@ -41,6 +42,7 @@ export class VideoRepository {
         object_key: input.object_key,
         minio_upload_id: input.minio_upload_id,
         size_bytes: input.size_bytes,
+        owner_id: input.owner_id,
         checksum_declarado: input.checksum_declarado ?? null,
         status: 'borrador',
       })

@@ -23,6 +23,7 @@ import {
   ApiOperation,
   ApiParam,
   ApiTags,
+  ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { randomUUID } from 'node:crypto';
 import type { SessionValidator } from '../../../infrastructure/auth/session-validator.interface.js';
@@ -103,6 +104,9 @@ export class VideoMetadataController {
   @ApiConflictResponse({
     description: 'Transición de estado inválida para el estado actual',
   })
+  @ApiUnauthorizedResponse({
+    description: 'El contenido no tiene un propietario verificable',
+  })
   async marcarComoListo(
     @Param('contentId', new ParseUUIDPipe()) contentId: string,
     @Body() dto: UpdateMetadataDto,
@@ -133,6 +137,9 @@ export class VideoMetadataController {
   @ApiOkResponse({ description: 'Nueva versión de metadatos creada' })
   @ApiBadRequestResponse({ description: 'Metadatos inválidos' })
   @ApiNotFoundResponse({ description: 'El video no existe' })
+  @ApiUnauthorizedResponse({
+    description: 'El contenido no tiene un propietario verificable',
+  })
   async actualizarMetadata(
     @Param('contentId', new ParseUUIDPipe()) contentId: string,
     @Body() dto: UpdateMetadataDto,

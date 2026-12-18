@@ -28,6 +28,7 @@ function scheduledVideo(
     size_bytes: 1024,
     checksum_sha256: null,
     checksum_declarado: null,
+    owner_id: null,
     created_at: new Date('2026-09-01T10:00:00.000Z'),
   };
 }

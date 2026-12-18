@@ -59,6 +59,21 @@ describe('MessageBrokerService', () => {
     expect(envelope).not.toHaveProperty('tx');
   });
 
+  it('permite publicar la versión de contrato 2 sin alterar la routing key ni el correlationId', async () => {
+    const envelope = await broker.publish(
+      'm1.metadata.updated',
+      { ownerId: 'usuario-pruebas-01' },
+      { correlationId: CORR_UUID, eventVersion: 2 },
+    );
+
+    expect(envelope).toMatchObject({
+      type: 'm1.metadata.updated',
+      version: 2,
+      correlationId: CORR_UUID,
+      payload: { ownerId: 'usuario-pruebas-01' },
+    });
+  });
+
   it('propaga un correlationId UUID válido y deja causationId en null sin copiar correlationId', async () => {
     const envelope = await broker.publish(
       'm1.video.uploaded',

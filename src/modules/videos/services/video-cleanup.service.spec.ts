@@ -29,6 +29,7 @@ function borrador(id: string): VideoRow {
     size_bytes: 1024,
     checksum_sha256: null,
     checksum_declarado: null,
+    owner_id: null,
     created_at: new Date(0),
   };
 }

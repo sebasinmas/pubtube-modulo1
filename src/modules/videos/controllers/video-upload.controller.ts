@@ -17,6 +17,7 @@ import {
   ConflictException,
   GoneException,
   UnprocessableEntityException,
+  Req,
 } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
@@ -29,6 +30,7 @@ import {
   ApiOperation,
   ApiPayloadTooLargeResponse,
   ApiTags,
+  ApiUnauthorizedResponse,
   ApiUnprocessableEntityResponse,
   ApiUnsupportedMediaTypeResponse,
 } from '@nestjs/swagger';
@@ -38,9 +40,15 @@ import type { Part } from '@aws-sdk/client-s3';
 import { MinioService } from '../../../infrastructure/minio/minio.service.js';
 import { MessageBrokerService } from '../../../infrastructure/messaging/message-broker.service.js';
 import { VideoRepository } from '../repository/video.repository.js';
-import type { SessionValidator } from '../../../infrastructure/auth/session-validator.interface.js';
+import type {
+  RequestConIdentidadAutenticada,
+  SessionValidator,
+} from '../../../infrastructure/auth/session-validator.interface.js';
 import type { VideoRow } from '../../../db/schema.js';
-import { ChecksumDuplicadoError } from '../video.errors.js';
+import {
+  ChecksumDuplicadoError,
+  propietarioNoVerificado,
+} from '../video.errors.js';
 import {
   InitUploadDto,
   InitUploadResponseDto,
@@ -124,11 +132,17 @@ export class VideoUploadController {
   })
   @ApiUnsupportedMediaTypeResponse({ description: 'Solo mp4 y mov' })
   @ApiPayloadTooLargeResponse({ description: 'sizeBytes excede el máximo' })
+  @ApiUnauthorizedResponse({
+    description: 'La sesión no incluye una identidad autenticada verificable',
+  })
   async initUpload(
     @Body() payload: InitUploadDto,
     @Headers('x-correlation-id') correlationId: string,
+    @Req() request?: RequestConIdentidadAutenticada,
   ): Promise<{ status: number; uploadSessionId: string }> {
     await this.sessionValidator.validar();
+    const { sub: ownerId } =
+      await this.sessionValidator.obtenerIdentidad(request);
 
     const finalCorrelationId = correlationId || randomUUID();
     this.logger.log(`Iniciando subida [CorrelationID: ${finalCorrelationId}]`);
@@ -189,6 +203,7 @@ export class VideoUploadController {
         object_key: objectKey,
         minio_upload_id: minioUploadId,
         size_bytes: payload.sizeBytes,
+        owner_id: ownerId,
         checksum_declarado: checksumDeclarado,
       });
     } catch (error) {
@@ -331,6 +346,9 @@ export class VideoUploadController {
       'El tamaño real del objeto no coincide con sizeBytes (error SIZE_MISMATCH).',
     type: SizeMismatchErrorDto,
   })
+  @ApiUnauthorizedResponse({
+    description: 'El contenido no tiene un propietario verificable',
+  })
   async completeUpload(
     @Param('sessionId', new ParseUUIDPipe()) sessionId: string,
     @Body() payload: CompleteUploadDto,
@@ -354,6 +372,9 @@ export class VideoUploadController {
         contentId: video.id,
         checksumSha256: video.checksum_sha256,
       };
+    }
+    if (!video.owner_id || video.owner_id.trim().length === 0) {
+      throw propietarioNoVerificado();
     }
     // Evita ensamblar y hashear un archivo que ya se sabe duplicado.
     await this.detenerSiYaExiste(video);
@@ -431,10 +452,14 @@ export class VideoUploadController {
         sessionId,
         checksumSha256,
         async (fila, tx) => {
+          if (!fila.owner_id || fila.owner_id.trim().length === 0) {
+            throw propietarioNoVerificado();
+          }
           await this.broker.publish(
             'm1.video.uploaded',
             {
               contentId: fila.id,
+              ownerId: fila.owner_id,
               checksum: checksumSha256,
               storageUrl: this.minioService.obtenerStorageUrl(
                 this.bucketName,
@@ -443,7 +468,7 @@ export class VideoUploadController {
               sizeBytes: fila.size_bytes,
               uploadedAt: new Date().toISOString(),
             },
-            { correlationId: finalCorrelationId, tx },
+            { correlationId: finalCorrelationId, tx, eventVersion: 2 },
           );
         },
       );

@@ -151,6 +151,7 @@ describe('US-A2.5 · Consulta de Historial y Estado Actual (E2E con PostgreSQL r
         object_key: `e2e-history/${sufijo}.mp4`,
         minio_upload_id: `upload-${sufijo}`,
         size_bytes: 2_097_152,
+        owner_id: 'integration-history-owner',
         ...(status === 'programado'
           ? { scheduled_at: new Date(Date.now() + 3_600_000) }
           : {}),
