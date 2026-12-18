@@ -62,7 +62,8 @@ function createMockDb(options: MockDbOptions = {}) {
       offsetValue: undefined as number | undefined,
     };
 
-    const chain: MockQueryChain = {
+    const result = isCount ? [{ count: total }] : items;
+    const chain: MockQueryChain = Object.assign(Promise.resolve(result), {
       from: vi.fn(() => chain),
       where: vi.fn((condition: unknown) => {
         currentQuery.whereClause = condition;
@@ -80,16 +81,7 @@ function createMockDb(options: MockDbOptions = {}) {
         currentQuery.offsetValue = offsetVal;
         return chain;
       }),
-      then: vi.fn(
-        (
-          onFulfilled?: ((value: unknown) => unknown) | null,
-          onRejected?: ((reason: unknown) => unknown) | null,
-        ) => {
-          const result = isCount ? [{ count: total }] : items;
-          return Promise.resolve(result).then(onFulfilled, onRejected);
-        },
-      ),
-    };
+    });
 
     queries.push(currentQuery);
     return chain;
