@@ -1,13 +1,16 @@
 import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
 import { NotFoundException } from '@nestjs/common';
 import type { VideoRow } from '../../../db/schema.js';
+import type { SessionValidator } from '../../../infrastructure/auth/session-validator.interface.js';
 import { VideoMetadataController } from './video-metadata.controller.js';
 import {
   UpdateMetadataDto,
   VideoVisibility,
 } from '../dto/update-metadata.dto.js';
 import type { ContentQueryService } from '../services/content-query.service.js';
-import { VideoStatus } from '../video.entity.js';
+import type { VideoMetadataService } from '../services/video-metadata.service.js';
+import type { VideoStateService } from '../services/video-state.service.js';
+import { type VideoMetadata, VideoStatus } from '../video.entity.js';
 
 const crearVideoRowFixture = (overrides: Partial<VideoRow> = {}): VideoRow => ({
   id: 'video-1',
@@ -25,57 +28,99 @@ const crearVideoRowFixture = (overrides: Partial<VideoRow> = {}): VideoRow => ({
   ...overrides,
 });
 
+const crearMetadataFixture = (
+  overrides: Partial<VideoMetadata> = {},
+): VideoMetadata => ({
+  id: 'mv-1',
+  version: 2,
+  title: 'Título de prueba',
+  description: null,
+  tags: null,
+  visibility: VideoVisibility.PUBLIC,
+  createdAt: new Date('2026-01-01T00:00:00.000Z'),
+  ...overrides,
+});
+
 describe('VideoMetadataController', () => {
   let controller: VideoMetadataController;
-  let mockMetadataService: any;
-  let mockSessionValidator: any;
+  let mockMetadataService: {
+    actualizarMetadatos: Mock<VideoMetadataService['actualizarMetadatos']>;
+    obtenerMetadatos: Mock<VideoMetadataService['obtenerMetadatos']>;
+    obtenerMetadatosConHistorial: Mock<
+      VideoMetadataService['obtenerMetadatosConHistorial']
+    >;
+    obtenerHistorialConEstado: Mock<
+      VideoMetadataService['obtenerHistorialConEstado']
+    >;
+    obtenerVersion: Mock<VideoMetadataService['obtenerVersion']>;
+  };
+  let mockSessionValidator: {
+    validar: Mock<SessionValidator['validar']>;
+  };
   let mockContentQueryService: {
     obtenerContenidos: Mock<ContentQueryService['obtenerContenidos']>;
   };
 
   beforeEach(() => {
+    const metadataV2 = crearMetadataFixture({ id: 'mv-1', version: 2 });
+    const metadataV1 = crearMetadataFixture({ id: 'mv-1', version: 1 });
+
     mockMetadataService = {
-      actualizarMetadatos: vi.fn().mockResolvedValue({
-        status: 200,
-        contentId: 'abc',
-        metadata: { id: 'mv-1', version: 2 },
-      }),
-      obtenerMetadatos: vi.fn().mockResolvedValue({
-        status: 200,
-        contentId: 'abc',
-        metadata: { id: 'mv-1', version: 2 },
-      }),
-      obtenerMetadatosConHistorial: vi.fn().mockResolvedValue({
-        status: 200,
-        contentId: 'abc',
-        metadata: { id: 'mv-1', version: 2 },
-        historial: [{ id: 'mv-1', version: 2 }],
-      }),
-      obtenerHistorialConEstado: vi.fn().mockResolvedValue({
-        contentId: '11111111-1111-4111-8111-111111111111',
-        status: VideoStatus.LISTO,
-        currentMetadata: { id: 'mv-2', version: 2 },
-        history: [
-          { id: 'mv-2', version: 2 },
-          { id: 'mv-1', version: 1 },
-        ],
-      }),
-      obtenerVersion: vi.fn().mockResolvedValue({
-        status: 200,
-        contentId: 'abc',
-        metadata: { id: 'mv-1', version: 1 },
-      }),
+      actualizarMetadatos: vi
+        .fn<VideoMetadataService['actualizarMetadatos']>()
+        .mockResolvedValue({
+          status: 200,
+          contentId: 'abc',
+          metadata: metadataV2,
+        }),
+      obtenerMetadatos: vi
+        .fn<VideoMetadataService['obtenerMetadatos']>()
+        .mockResolvedValue({
+          status: 200,
+          contentId: 'abc',
+          metadata: metadataV2,
+        }),
+      obtenerMetadatosConHistorial: vi
+        .fn<VideoMetadataService['obtenerMetadatosConHistorial']>()
+        .mockResolvedValue({
+          status: 200,
+          contentId: 'abc',
+          metadata: metadataV2,
+          historial: [metadataV2],
+        }),
+      obtenerHistorialConEstado: vi
+        .fn<VideoMetadataService['obtenerHistorialConEstado']>()
+        .mockResolvedValue({
+          contentId: '11111111-1111-4111-8111-111111111111',
+          status: VideoStatus.LISTO,
+          currentMetadata: crearMetadataFixture({ id: 'mv-2', version: 2 }),
+          history: [
+            crearMetadataFixture({ id: 'mv-2', version: 2 }),
+            metadataV1,
+          ],
+        }),
+      obtenerVersion: vi
+        .fn<VideoMetadataService['obtenerVersion']>()
+        .mockResolvedValue({
+          status: 200,
+          contentId: 'abc',
+          metadata: metadataV1,
+        }),
     };
 
     mockSessionValidator = {
-      validar: vi.fn().mockResolvedValue(true),
+      validar: vi.fn<SessionValidator['validar']>().mockResolvedValue(true),
     };
 
-    const mockStateService: any = {
-      marcarComoListo: vi.fn().mockResolvedValue({
-        contentId: 'abc',
-        status: 'listo',
-      }),
+    const mockStateService: {
+      marcarComoListo: Mock<VideoStateService['marcarComoListo']>;
+    } = {
+      marcarComoListo: vi
+        .fn<VideoStateService['marcarComoListo']>()
+        .mockResolvedValue({
+          contentId: 'abc',
+          status: 'listo',
+        }),
     };
 
     mockContentQueryService = {
@@ -90,9 +135,9 @@ describe('VideoMetadataController', () => {
     };
 
     controller = new VideoMetadataController(
-      mockMetadataService,
+      mockMetadataService as unknown as VideoMetadataService,
       mockSessionValidator,
-      mockStateService,
+      mockStateService as unknown as VideoStateService,
       mockContentQueryService as unknown as ContentQueryService,
     );
   });
@@ -150,10 +195,10 @@ describe('VideoMetadataController', () => {
       mockMetadataService.obtenerMetadatosConHistorial.mockResolvedValue({
         status: 200,
         contentId: 'abc',
-        metadata: { id: 'mv-2', version: 2 },
+        metadata: crearMetadataFixture({ id: 'mv-2', version: 2 }),
         historial: [
-          { id: 'mv-2', version: 2 },
-          { id: 'mv-1', version: 1 },
+          crearMetadataFixture({ id: 'mv-2', version: 2 }),
+          crearMetadataFixture({ id: 'mv-1', version: 1 }),
         ],
       });
 

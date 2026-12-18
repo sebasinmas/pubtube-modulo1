@@ -1,10 +1,22 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import {
+  describe,
+  it,
+  expect,
+  beforeEach,
+  afterEach,
+  vi,
+  type Mock,
+} from 'vitest';
 import { NotFoundException } from '@nestjs/common';
 import { desc } from 'drizzle-orm';
 import { metadataVersions } from '../../../db/schema.js';
+import type { DrizzleDb } from '../../../db/types.js';
+import type { MessageBrokerService } from '../../../infrastructure/messaging/message-broker.service.js';
 import { VideoMetadataService } from './video-metadata.service.js';
 import { VideoStatus, VideoVisibility } from '../video.entity.js';
 import { UpdateMetadataDto } from '../dto/update-metadata.dto.js';
+
+type FilaMetadata = typeof metadataVersions.$inferSelect;
 
 interface MockDbOptions {
   /** Resultados de cada SELECT en orden de ejecución (se resuelven en .limit()) */
@@ -13,36 +25,81 @@ interface MockDbOptions {
   insertReturn?: unknown[];
 }
 
-function createMockDb(options: MockDbOptions = {}) {
+interface MockDbChain {
+  select: Mock<() => MockDbChain>;
+  from: Mock<() => MockDbChain>;
+  leftJoin: Mock<() => MockDbChain>;
+  where: Mock<() => MockDbChain>;
+  for: Mock<() => MockDbChain>;
+  orderBy: Mock<() => Promise<unknown[]> & MockDbChain>;
+  limit: Mock<() => Promise<unknown[]>>;
+  insert: Mock<() => MockDbChain>;
+  values: Mock<() => MockDbChain>;
+  update: Mock<() => MockDbChain>;
+  set: Mock<() => MockDbChain>;
+  returning: Mock<() => Promise<unknown[]>>;
+  transaction: Mock<
+    (callback: (tx: unknown) => Promise<unknown>) => Promise<unknown>
+  >;
+}
+
+function createMockDb(options: MockDbOptions = {}): MockDbChain {
   const { selects = [], insertReturn = [] } = options;
   const limitResults = selects.slice();
 
-  const chain: any = {};
-  chain.select = vi.fn(() => chain);
-  chain.from = vi.fn(() => chain);
-  chain.leftJoin = vi.fn(() => chain);
-  chain.where = vi.fn(() => chain);
-  chain.for = vi.fn(() => chain);
-  chain.orderBy = vi.fn(() => chain);
-  chain.limit = vi.fn(() => Promise.resolve(limitResults.shift() ?? []));
-  chain.insert = vi.fn(() => chain);
-  chain.values = vi.fn(() => chain);
-  chain.update = vi.fn(() => chain);
-  chain.set = vi.fn(() => chain);
-  chain.returning = vi.fn(() => Promise.resolve(insertReturn));
-  // Permite awaitear la query sin limit() (p. ej. historial completo).
-  chain.then = (
-    resolve: (value: unknown[]) => unknown,
-    reject: (reason: unknown) => unknown,
-  ) => Promise.resolve(limitResults.shift() ?? []).then(resolve, reject);
-  chain.transaction = vi.fn(
-    async (callback: (tx: unknown) => Promise<unknown>) => callback(chain),
-  );
+  const chain: MockDbChain = {
+    select: vi.fn(() => chain),
+    from: vi.fn(() => chain),
+    leftJoin: vi.fn(() => chain),
+    where: vi.fn(() => chain),
+    for: vi.fn(() => chain),
+    orderBy: vi.fn(() => {
+      let consumed = false;
+      const queryPromise = Promise.resolve().then(() => {
+        if (consumed) return [];
+        consumed = true;
+        return limitResults.shift() ?? [];
+      });
+      return Object.assign(queryPromise, {
+        ...chain,
+        limit: vi.fn(() => {
+          consumed = true;
+          return Promise.resolve(limitResults.shift() ?? []);
+        }),
+      });
+    }),
+    limit: vi.fn(() => Promise.resolve(limitResults.shift() ?? [])),
+    insert: vi.fn(() => chain),
+    values: vi.fn(() => chain),
+    update: vi.fn(() => chain),
+    set: vi.fn(() => chain),
+    returning: vi.fn(() => Promise.resolve(insertReturn)),
+    transaction: vi.fn(async (callback: (tx: unknown) => Promise<unknown>) =>
+      callback(chain),
+    ),
+  };
 
   return chain;
 }
 
-function filaBase(overrides: Partial<any> = {}) {
+function createMockBroker(): {
+  publish: Mock<MessageBrokerService['publish']>;
+} {
+  return {
+    publish: vi.fn<MessageBrokerService['publish']>().mockResolvedValue({
+      id: 'evt-1',
+      type: 'm1.metadata.updated',
+      version: 1,
+      timestamp: '2026-09-28T12:00:00.000Z',
+      correlationId: 'corr-1',
+      causationId: null,
+      source: 'module-1',
+      payload: {},
+    }),
+  };
+}
+
+function filaBase(overrides: Partial<FilaMetadata> = {}): FilaMetadata {
   return {
     id: 'mv-1',
     videoId: 'abc',
@@ -57,10 +114,10 @@ function filaBase(overrides: Partial<any> = {}) {
 }
 
 describe('VideoMetadataService.actualizarMetadatos', () => {
-  let mockBroker: any;
+  let mockBroker: { publish: Mock<MessageBrokerService['publish']> };
 
   beforeEach(() => {
-    mockBroker = { publish: vi.fn().mockResolvedValue(undefined) };
+    mockBroker = createMockBroker();
   });
 
   it('crea la versión 1 cuando el video no tiene metadatos previos', async () => {
@@ -73,7 +130,10 @@ describe('VideoMetadataService.actualizarMetadatos', () => {
       selects: [[{ id: 'abc', status: 'borrador' }], []],
       insertReturn: [fila],
     });
-    const service = new VideoMetadataService(mockDb, mockBroker);
+    const service = new VideoMetadataService(
+      mockDb as unknown as DrizzleDb,
+      mockBroker as unknown as MessageBrokerService,
+    );
 
     const dto: UpdateMetadataDto = {
       title: 'Mi video',
@@ -118,7 +178,10 @@ describe('VideoMetadataService.actualizarMetadatos', () => {
       selects: [[{ id: 'abc' }], [{ version: 2 }]],
       insertReturn: [fila],
     });
-    const service = new VideoMetadataService(mockDb, mockBroker);
+    const service = new VideoMetadataService(
+      mockDb as unknown as DrizzleDb,
+      mockBroker as unknown as MessageBrokerService,
+    );
 
     const result = await service.actualizarMetadatos('abc', {
       title: 'Mi video',
@@ -143,7 +206,10 @@ describe('VideoMetadataService.actualizarMetadatos', () => {
 
   it('lanza NotFoundException si el video no existe', async () => {
     const mockDb = createMockDb({ selects: [[]] });
-    const service = new VideoMetadataService(mockDb, mockBroker);
+    const service = new VideoMetadataService(
+      mockDb as unknown as DrizzleDb,
+      mockBroker as unknown as MessageBrokerService,
+    );
 
     await expect(
       service.actualizarMetadatos('no-existe', {
@@ -162,8 +228,11 @@ describe('VideoMetadataService.obtenerMetadatos', () => {
     const mockDb = createMockDb({
       selects: [[{ id: 'abc' }], [fila]],
     });
-    const mockBroker: any = { publish: vi.fn() };
-    const service = new VideoMetadataService(mockDb, mockBroker);
+    const mockBroker = createMockBroker();
+    const service = new VideoMetadataService(
+      mockDb as unknown as DrizzleDb,
+      mockBroker as unknown as MessageBrokerService,
+    );
 
     const result = await service.obtenerMetadatos('abc');
 
@@ -181,8 +250,11 @@ describe('VideoMetadataService.obtenerMetadatos', () => {
 
   it('devuelve metadata null si el video no tiene metadatos', async () => {
     const mockDb = createMockDb({ selects: [[{ id: 'abc' }], []] });
-    const mockBroker: any = { publish: vi.fn() };
-    const service = new VideoMetadataService(mockDb, mockBroker);
+    const mockBroker = createMockBroker();
+    const service = new VideoMetadataService(
+      mockDb as unknown as DrizzleDb,
+      mockBroker as unknown as MessageBrokerService,
+    );
 
     const result = await service.obtenerMetadatos('abc');
 
@@ -191,8 +263,11 @@ describe('VideoMetadataService.obtenerMetadatos', () => {
 
   it('lanza NotFoundException si el video no existe', async () => {
     const mockDb = createMockDb({ selects: [[]] });
-    const mockBroker: any = { publish: vi.fn() };
-    const service = new VideoMetadataService(mockDb, mockBroker);
+    const mockBroker = createMockBroker();
+    const service = new VideoMetadataService(
+      mockDb as unknown as DrizzleDb,
+      mockBroker as unknown as MessageBrokerService,
+    );
 
     await expect(service.obtenerMetadatos('no-existe')).rejects.toThrow(
       NotFoundException,
@@ -206,8 +281,11 @@ describe('VideoMetadataService.obtenerMetadatosConHistorial', () => {
     const v2 = filaBase({ id: 'mv-2', version: 2, title: 'Segunda' });
     const v1 = filaBase({ id: 'mv-1', version: 1, title: 'Primera' });
     const mockDb = createMockDb({ selects: [[{ id: 'abc' }], [v3, v2, v1]] });
-    const mockBroker: any = { publish: vi.fn() };
-    const service = new VideoMetadataService(mockDb, mockBroker);
+    const mockBroker = createMockBroker();
+    const service = new VideoMetadataService(
+      mockDb as unknown as DrizzleDb,
+      mockBroker as unknown as MessageBrokerService,
+    );
 
     const result = await service.obtenerMetadatosConHistorial('abc');
 
@@ -220,8 +298,11 @@ describe('VideoMetadataService.obtenerMetadatosConHistorial', () => {
 
   it('devuelve metadata null e historial vacío si el video no tiene metadatos', async () => {
     const mockDb = createMockDb({ selects: [[{ id: 'abc' }], []] });
-    const mockBroker: any = { publish: vi.fn() };
-    const service = new VideoMetadataService(mockDb, mockBroker);
+    const mockBroker = createMockBroker();
+    const service = new VideoMetadataService(
+      mockDb as unknown as DrizzleDb,
+      mockBroker as unknown as MessageBrokerService,
+    );
 
     const result = await service.obtenerMetadatosConHistorial('abc');
 
@@ -231,8 +312,11 @@ describe('VideoMetadataService.obtenerMetadatosConHistorial', () => {
 
   it('lanza NotFoundException si el video no existe', async () => {
     const mockDb = createMockDb({ selects: [[]] });
-    const mockBroker: any = { publish: vi.fn() };
-    const service = new VideoMetadataService(mockDb, mockBroker);
+    const mockBroker = createMockBroker();
+    const service = new VideoMetadataService(
+      mockDb as unknown as DrizzleDb,
+      mockBroker as unknown as MessageBrokerService,
+    );
 
     await expect(
       service.obtenerMetadatosConHistorial('no-existe'),
@@ -244,8 +328,11 @@ describe('VideoMetadataService.obtenerVersion', () => {
   it('devuelve la versión puntual solicitada', async () => {
     const fila = filaBase({ version: 3 });
     const mockDb = createMockDb({ selects: [[fila]] });
-    const mockBroker: any = { publish: vi.fn() };
-    const service = new VideoMetadataService(mockDb, mockBroker);
+    const mockBroker = createMockBroker();
+    const service = new VideoMetadataService(
+      mockDb as unknown as DrizzleDb,
+      mockBroker as unknown as MessageBrokerService,
+    );
 
     const result = await service.obtenerVersion('abc', 3);
 
@@ -254,8 +341,11 @@ describe('VideoMetadataService.obtenerVersion', () => {
 
   it('lanza NotFoundException si la versión no existe', async () => {
     const mockDb = createMockDb({ selects: [[]] });
-    const mockBroker: any = { publish: vi.fn() };
-    const service = new VideoMetadataService(mockDb, mockBroker);
+    const mockBroker = createMockBroker();
+    const service = new VideoMetadataService(
+      mockDb as unknown as DrizzleDb,
+      mockBroker as unknown as MessageBrokerService,
+    );
 
     await expect(service.obtenerVersion('abc', 99)).rejects.toThrow(
       NotFoundException,
@@ -318,7 +408,10 @@ describe('VideoMetadataService.obtenerHistorialConEstado (US-A2.5)', () => {
       ],
     });
     const mockBroker = { publish: vi.fn() };
-    const service = new VideoMetadataService(mockDb, mockBroker as never);
+    const service = new VideoMetadataService(
+      mockDb as unknown as DrizzleDb,
+      mockBroker as never,
+    );
 
     const resultado = await service.obtenerHistorialConEstado(CONTENT_ID);
 
@@ -350,7 +443,10 @@ describe('VideoMetadataService.obtenerHistorialConEstado (US-A2.5)', () => {
       ],
     });
     const mockBroker = { publish: vi.fn() };
-    const service = new VideoMetadataService(mockDb, mockBroker as never);
+    const service = new VideoMetadataService(
+      mockDb as unknown as DrizzleDb,
+      mockBroker as never,
+    );
 
     const resultado = await service.obtenerHistorialConEstado(CONTENT_ID);
 
@@ -372,7 +468,10 @@ describe('VideoMetadataService.obtenerHistorialConEstado (US-A2.5)', () => {
         ],
       });
       const mockBroker = { publish: vi.fn() };
-      const service = new VideoMetadataService(mockDb, mockBroker as never);
+      const service = new VideoMetadataService(
+        mockDb as unknown as DrizzleDb,
+        mockBroker as never,
+      );
 
       const resultado = await service.obtenerHistorialConEstado(CONTENT_ID);
 
@@ -383,7 +482,10 @@ describe('VideoMetadataService.obtenerHistorialConEstado (US-A2.5)', () => {
   it('lanza NotFoundException con código CONTENT_NOT_FOUND cuando el video no existe', async () => {
     const mockDb = createMockDb({ selects: [[]] });
     const mockBroker = { publish: vi.fn() };
-    const service = new VideoMetadataService(mockDb, mockBroker as never);
+    const service = new VideoMetadataService(
+      mockDb as unknown as DrizzleDb,
+      mockBroker as never,
+    );
 
     let errorCapturado: unknown;
     try {
