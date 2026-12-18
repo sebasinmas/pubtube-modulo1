@@ -1,6 +1,7 @@
 import {
   Injectable,
   BadRequestException,
+  ConflictException,
   NotFoundException,
   Inject,
 } from '@nestjs/common';
@@ -52,7 +53,7 @@ export class VideoStateService {
 
       if (!video) throw new NotFoundException('Video no encontrado');
       if (video.status !== 'borrador') {
-        throw new BadRequestException(
+        throw new ConflictException(
           'Solo se puede marcar como listo un video en borrador',
         );
       }

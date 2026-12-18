@@ -1,5 +1,9 @@
 import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import {
   VideoStateService,
   type MetadataPayload,
@@ -167,16 +171,20 @@ describe('VideoStateService', () => {
     });
 
     it.each<VideoStatusValue>(['listo', 'programado', 'publicado'])(
-      'rechaza la transición desde "%s"',
+      'rechaza con 409 Conflict la transición a listo desde "%s"',
       async (status) => {
         const { service, update, publish } = createService({
           id: VIDEO_ID,
           status,
         });
 
-        await expect(
-          service.marcarComoListo(VIDEO_ID, validMetadata),
-        ).rejects.toThrow(
+        const error = await service
+          .marcarComoListo(VIDEO_ID, validMetadata)
+          .catch((err: unknown) => err);
+
+        expect(error).toBeInstanceOf(ConflictException);
+        expect((error as ConflictException).getStatus()).toBe(409);
+        expect((error as ConflictException).message).toBe(
           'Solo se puede marcar como listo un video en borrador',
         );
         expect(update).not.toHaveBeenCalled();
