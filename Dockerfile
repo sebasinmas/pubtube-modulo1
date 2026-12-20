@@ -27,20 +27,21 @@ COPY . .
 # Compilar el proyecto NestJS (genera la carpeta /dist)
 RUN pnpm run build
 
-# Etapa 2: Producción
+# Etapa intermedia: dependencias de producción.
+# Se deriva del builder para reutilizar el node_modules cacheado sin tocarlo:
+# `migrate` sigue usando el builder completo, incluido drizzle-kit.
+FROM builder AS production-dependencies
+RUN pnpm prune --prod
+
+# Etapa 2: Producción. El CLI de pnpm y las dependencias de desarrollo no
+# forman parte de la imagen final; el contenedor solo ejecuta Node.
 FROM node:${NODE_VERSION}-alpine AS production
-ARG PNPM_VERSION
 
 ENV NODE_ENV=production
 
-RUN npm install -g pnpm@${PNPM_VERSION} \
-  && pnpm config set ignore-scripts true
-
 WORKDIR /usr/src/app
 
-# Instalar SOLAMENTE dependencias de producción
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-RUN pnpm install --prod --frozen-lockfile
+COPY --from=production-dependencies /usr/src/app/node_modules ./node_modules
 
 # Extraer el código compilado desde la etapa "builder"
 COPY --from=builder /usr/src/app/dist ./dist
