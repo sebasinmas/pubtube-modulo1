@@ -22,6 +22,7 @@ import type { VideoRow } from '../../../db/schema.js';
 
 const BUCKET_THUMBNAILS = 'thumbnails';
 const VIDEO_ID = '11111111-1111-4111-8111-111111111111';
+const OWNER_ID = 'thumbnail-owner';
 
 const JPG_BUFFER = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
 const PNG_BUFFER = Buffer.from([
@@ -41,7 +42,7 @@ function crearVideoRow(overrides: Partial<VideoRow> = {}): VideoRow {
     size_bytes: 2048,
     checksum_sha256: null,
     checksum_declarado: null,
-    owner_id: null,
+    owner_id: OWNER_ID,
     created_at: new Date('2026-01-01T00:00:00.000Z'),
     ...overrides,
   };
@@ -70,7 +71,7 @@ describe('VideoThumbnailService', () => {
     eliminarObjeto: Mock<MinioService['eliminarObjeto']>;
   };
   let videoRepository: {
-    buscarPorId: Mock<VideoRepository['buscarPorId']>;
+    buscarPorIdYPropietario: Mock<VideoRepository['buscarPorIdYPropietario']>;
     actualizarMiniatura: Mock<VideoRepository['actualizarMiniatura']>;
   };
   let service: VideoThumbnailService;
@@ -91,12 +92,12 @@ describe('VideoThumbnailService', () => {
     };
 
     videoRepository = {
-      buscarPorId: vi
-        .fn<VideoRepository['buscarPorId']>()
+      buscarPorIdYPropietario: vi
+        .fn<VideoRepository['buscarPorIdYPropietario']>()
         .mockResolvedValue(crearVideoRow()),
       actualizarMiniatura: vi
         .fn<VideoRepository['actualizarMiniatura']>()
-        .mockImplementation((id, thumbnailUrl) =>
+        .mockImplementation((id, _ownerId, thumbnailUrl) =>
           Promise.resolve(crearVideoRow({ id, thumbnail_url: thumbnailUrl })),
         ),
     };
@@ -113,7 +114,7 @@ describe('VideoThumbnailService', () => {
 
   describe('validación de magic bytes y MIME', () => {
     it('acepta JPG válido con mimetype image/jpeg', async () => {
-      const resultado = await service.subirMiniatura(VIDEO_ID, {
+      const resultado = await service.subirMiniatura(VIDEO_ID, OWNER_ID, {
         buffer: JPG_BUFFER,
         mimetype: 'image/jpeg',
       });
@@ -131,7 +132,7 @@ describe('VideoThumbnailService', () => {
     });
 
     it('acepta PNG válido con mimetype image/png', async () => {
-      const resultado = await service.subirMiniatura(VIDEO_ID, {
+      const resultado = await service.subirMiniatura(VIDEO_ID, OWNER_ID, {
         buffer: PNG_BUFFER,
         mimetype: 'image/png',
       });
@@ -150,42 +151,42 @@ describe('VideoThumbnailService', () => {
 
     it('rechaza con 415 si el contenido tiene magic bytes inválidos aunque el MIME sea image/jpeg', async () => {
       await expect(
-        service.subirMiniatura(VIDEO_ID, {
+        service.subirMiniatura(VIDEO_ID, OWNER_ID, {
           buffer: Buffer.from('contenido-no-imagen'),
           mimetype: 'image/jpeg',
         }),
       ).rejects.toThrow(UnsupportedMediaTypeException);
 
-      expect(videoRepository.buscarPorId).not.toHaveBeenCalled();
+      expect(videoRepository.buscarPorIdYPropietario).not.toHaveBeenCalled();
       expect(minioService.subirObjeto).not.toHaveBeenCalled();
     });
 
     it('rechaza con 415 un MIME no permitido (ej. image/gif o discordante con los magic bytes)', async () => {
       await expect(
-        service.subirMiniatura(VIDEO_ID, {
+        service.subirMiniatura(VIDEO_ID, OWNER_ID, {
           buffer: Buffer.from('GIF89a...'),
           mimetype: 'image/gif',
         }),
       ).rejects.toThrow(UnsupportedMediaTypeException);
 
       await expect(
-        service.subirMiniatura(VIDEO_ID, {
+        service.subirMiniatura(VIDEO_ID, OWNER_ID, {
           buffer: PNG_BUFFER,
           mimetype: 'image/jpeg',
         }),
       ).rejects.toThrow(UnsupportedMediaTypeException);
 
-      expect(videoRepository.buscarPorId).not.toHaveBeenCalled();
+      expect(videoRepository.buscarPorIdYPropietario).not.toHaveBeenCalled();
       expect(minioService.subirObjeto).not.toHaveBeenCalled();
     });
   });
 
   describe('estado y existencia del video', () => {
     it('lanza NotFoundException (404) cuando el video no existe', async () => {
-      videoRepository.buscarPorId.mockResolvedValueOnce(null);
+      videoRepository.buscarPorIdYPropietario.mockResolvedValueOnce(null);
 
       await expect(
-        service.subirMiniatura(VIDEO_ID, {
+        service.subirMiniatura(VIDEO_ID, OWNER_ID, {
           buffer: JPG_BUFFER,
           mimetype: 'image/jpeg',
         }),
@@ -195,12 +196,12 @@ describe('VideoThumbnailService', () => {
     });
 
     it('lanza ConflictException (409) cuando el video está en estado publicado', async () => {
-      videoRepository.buscarPorId.mockResolvedValueOnce(
+      videoRepository.buscarPorIdYPropietario.mockResolvedValueOnce(
         crearVideoRow({ status: 'publicado' }),
       );
 
       await expect(
-        service.subirMiniatura(VIDEO_ID, {
+        service.subirMiniatura(VIDEO_ID, OWNER_ID, {
           buffer: PNG_BUFFER,
           mimetype: 'image/png',
         }),
@@ -212,13 +213,13 @@ describe('VideoThumbnailService', () => {
 
   describe('reemplazo de miniatura y rollback en Garage', () => {
     it('borra la miniatura anterior cuando cambia la clave (ej. de png a jpg)', async () => {
-      videoRepository.buscarPorId.mockResolvedValueOnce(
+      videoRepository.buscarPorIdYPropietario.mockResolvedValueOnce(
         crearVideoRow({
           thumbnail_url: `s3://${BUCKET_THUMBNAILS}/${VIDEO_ID}/thumbnail.png`,
         }),
       );
 
-      const resultado = await service.subirMiniatura(VIDEO_ID, {
+      const resultado = await service.subirMiniatura(VIDEO_ID, OWNER_ID, {
         buffer: JPG_BUFFER,
         mimetype: 'image/jpeg',
       });
@@ -234,6 +235,7 @@ describe('VideoThumbnailService', () => {
       );
       expect(videoRepository.actualizarMiniatura).toHaveBeenCalledWith(
         VIDEO_ID,
+        OWNER_ID,
         `s3://${BUCKET_THUMBNAILS}/${VIDEO_ID}/thumbnail.jpg`,
       );
       expect(minioService.eliminarObjeto).toHaveBeenCalledTimes(1);
@@ -244,13 +246,13 @@ describe('VideoThumbnailService', () => {
     });
 
     it('no intenta borrar objeto anterior si se sobrescribe la misma clave o si la URL no pertenece al bucket', async () => {
-      videoRepository.buscarPorId.mockResolvedValueOnce(
+      videoRepository.buscarPorIdYPropietario.mockResolvedValueOnce(
         crearVideoRow({
           thumbnail_url: `s3://${BUCKET_THUMBNAILS}/${VIDEO_ID}/thumbnail.jpg`,
         }),
       );
 
-      await service.subirMiniatura(VIDEO_ID, {
+      await service.subirMiniatura(VIDEO_ID, OWNER_ID, {
         buffer: JPG_BUFFER,
         mimetype: 'image/jpeg',
       });
@@ -259,7 +261,7 @@ describe('VideoThumbnailService', () => {
     });
 
     it('no falla si eliminar la miniatura anterior en Garage arroja error', async () => {
-      videoRepository.buscarPorId.mockResolvedValueOnce(
+      videoRepository.buscarPorIdYPropietario.mockResolvedValueOnce(
         crearVideoRow({
           thumbnail_url: `s3://${BUCKET_THUMBNAILS}/${VIDEO_ID}/thumbnail.png`,
         }),
@@ -268,7 +270,7 @@ describe('VideoThumbnailService', () => {
         new Error('S3 timeout'),
       );
 
-      const resultado = await service.subirMiniatura(VIDEO_ID, {
+      const resultado = await service.subirMiniatura(VIDEO_ID, OWNER_ID, {
         buffer: JPG_BUFFER,
         mimetype: 'image/jpeg',
       });
@@ -287,7 +289,7 @@ describe('VideoThumbnailService', () => {
       videoRepository.actualizarMiniatura.mockRejectedValueOnce(dbError);
 
       await expect(
-        service.subirMiniatura(VIDEO_ID, {
+        service.subirMiniatura(VIDEO_ID, OWNER_ID, {
           buffer: PNG_BUFFER,
           mimetype: 'image/png',
         }),
@@ -310,7 +312,7 @@ describe('VideoThumbnailService', () => {
       videoRepository.actualizarMiniatura.mockResolvedValueOnce(null);
 
       await expect(
-        service.subirMiniatura(VIDEO_ID, {
+        service.subirMiniatura(VIDEO_ID, OWNER_ID, {
           buffer: JPG_BUFFER,
           mimetype: 'image/jpeg',
         }),
@@ -326,7 +328,7 @@ describe('VideoThumbnailService', () => {
       vi.stubEnv('MINIO_BUCKET_THUMBNAILS', '');
 
       await expect(
-        service.subirMiniatura(VIDEO_ID, {
+        service.subirMiniatura(VIDEO_ID, OWNER_ID, {
           buffer: JPG_BUFFER,
           mimetype: 'image/jpeg',
         }),

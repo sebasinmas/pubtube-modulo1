@@ -3,7 +3,6 @@ import {
   BadRequestException,
   ConflictException,
   NotFoundException,
-  UnauthorizedException,
 } from '@nestjs/common';
 import {
   VideoStateService,
@@ -107,6 +106,7 @@ describe('VideoStateService', () => {
 
       const result = await service.marcarComoListo(
         VIDEO_ID,
+        OWNER_ID,
         validMetadata,
         'corr-id',
       );
@@ -137,7 +137,7 @@ describe('VideoStateService', () => {
       publish.mockRejectedValueOnce(new Error('outbox caído'));
 
       await expect(
-        service.marcarComoListo(VIDEO_ID, validMetadata),
+        service.marcarComoListo(VIDEO_ID, OWNER_ID, validMetadata),
       ).rejects.toThrow('outbox caído');
     });
 
@@ -147,7 +147,7 @@ describe('VideoStateService', () => {
         status: 'borrador',
       });
 
-      await service.marcarComoListo(VIDEO_ID, {
+      await service.marcarComoListo(VIDEO_ID, OWNER_ID, {
         title: 'Sin tags',
         visibility: 'private',
       });
@@ -167,8 +167,8 @@ describe('VideoStateService', () => {
       });
 
       await expect(
-        service.marcarComoListo(VIDEO_ID, validMetadata),
-      ).rejects.toThrow(UnauthorizedException);
+        service.marcarComoListo(VIDEO_ID, OWNER_ID, validMetadata),
+      ).rejects.toThrow(NotFoundException);
       expect(update).not.toHaveBeenCalled();
       expect(insert).not.toHaveBeenCalled();
       expect(publish).not.toHaveBeenCalled();
@@ -189,7 +189,11 @@ describe('VideoStateService', () => {
         });
 
         await expect(
-          service.marcarComoListo(VIDEO_ID, metadata as MetadataPayload),
+          service.marcarComoListo(
+            VIDEO_ID,
+            OWNER_ID,
+            metadata as MetadataPayload,
+          ),
         ).rejects.toThrow('Metadata incompleta para pasar a estado listo');
         expect(transaction).not.toHaveBeenCalled();
         expect(publish).not.toHaveBeenCalled();
@@ -200,7 +204,7 @@ describe('VideoStateService', () => {
       const { service, update, publish } = createService(null);
 
       await expect(
-        service.marcarComoListo(VIDEO_ID, validMetadata),
+        service.marcarComoListo(VIDEO_ID, OWNER_ID, validMetadata),
       ).rejects.toThrow(NotFoundException);
       expect(update).not.toHaveBeenCalled();
       expect(publish).not.toHaveBeenCalled();
@@ -215,7 +219,7 @@ describe('VideoStateService', () => {
         });
 
         const error = await service
-          .marcarComoListo(VIDEO_ID, validMetadata)
+          .marcarComoListo(VIDEO_ID, OWNER_ID, validMetadata)
           .catch((err: unknown) => err);
 
         expect(error).toBeInstanceOf(ConflictException);
@@ -234,7 +238,7 @@ describe('VideoStateService', () => {
         status: 'borrador',
       });
 
-      await service.marcarComoListo(VIDEO_ID, validMetadata);
+      await service.marcarComoListo(VIDEO_ID, OWNER_ID, validMetadata);
 
       expect(insertValues).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -252,7 +256,7 @@ describe('VideoStateService', () => {
       });
 
       await expect(
-        service.marcarComoListo(VIDEO_ID, {
+        service.marcarComoListo(VIDEO_ID, OWNER_ID, {
           title: 'Titulo',
           visibility: 'invalid_vis',
         }),
@@ -271,7 +275,7 @@ describe('VideoStateService', () => {
       });
       const fecha = tomorrow();
 
-      await service.marcarComoProgramado(VIDEO_ID, fecha);
+      await service.marcarComoProgramado(VIDEO_ID, OWNER_ID, fecha);
 
       expect(selectFor).toHaveBeenCalledWith('update');
       expect(updateSet).toHaveBeenCalledWith({
@@ -287,7 +291,11 @@ describe('VideoStateService', () => {
       });
 
       await expect(
-        service.marcarComoProgramado(VIDEO_ID, new Date(NOW.getTime() - 1)),
+        service.marcarComoProgramado(
+          VIDEO_ID,
+          OWNER_ID,
+          new Date(NOW.getTime() - 1),
+        ),
       ).rejects.toThrow('La fecha de programación debe ser futura');
       expect(transaction).not.toHaveBeenCalled();
     });
@@ -298,7 +306,7 @@ describe('VideoStateService', () => {
         const { service, update } = createService({ id: VIDEO_ID, status });
 
         await expect(
-          service.marcarComoProgramado(VIDEO_ID, tomorrow()),
+          service.marcarComoProgramado(VIDEO_ID, OWNER_ID, tomorrow()),
         ).rejects.toThrow(
           'Solo se puede programar un video que esté en estado "listo"',
         );
@@ -310,7 +318,7 @@ describe('VideoStateService', () => {
       const { service, update } = createService(null);
 
       await expect(
-        service.marcarComoProgramado(VIDEO_ID, tomorrow()),
+        service.marcarComoProgramado(VIDEO_ID, OWNER_ID, tomorrow()),
       ).rejects.toThrow(NotFoundException);
       expect(update).not.toHaveBeenCalled();
     });
@@ -319,7 +327,11 @@ describe('VideoStateService', () => {
       const { service } = createService(null);
 
       await expect(
-        service.marcarComoProgramado(VIDEO_ID, new Date(NOW.getTime() - 1)),
+        service.marcarComoProgramado(
+          VIDEO_ID,
+          OWNER_ID,
+          new Date(NOW.getTime() - 1),
+        ),
       ).rejects.toThrow(BadRequestException);
     });
 
@@ -330,7 +342,7 @@ describe('VideoStateService', () => {
       });
 
       await expect(
-        service.marcarComoProgramado(VIDEO_ID, new Date('x')),
+        service.marcarComoProgramado(VIDEO_ID, OWNER_ID, new Date('x')),
       ).rejects.toThrow('Fecha de programación inválida');
       expect(transaction).not.toHaveBeenCalled();
     });

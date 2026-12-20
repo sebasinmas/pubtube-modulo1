@@ -3,8 +3,9 @@ import '@dotenvx/dotenvx/config';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { INestApplication } from '@nestjs/common';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { Test } from '@nestjs/testing';
-import { count, eq, inArray } from 'drizzle-orm';
+import { and, count, eq, inArray } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { Pool } from 'pg';
@@ -32,10 +33,8 @@ import type { VideoStatusValue } from '../../src/db/schema.js';
  * registra un ValidationPipe global: el 400 de `GET /api/content` debe venir del
  * pipe propio del endpoint, sin depender del bootstrap de `main.ts`.
  *
- * El catálogo es global y otras suites comparten la base, así que los datos
- * sembrados aquí llevan `created_at` en un futuro lejano (quedan siempre al
- * inicio del orden descendente) y los totales se comparan contra una línea base
- * leída antes de sembrar.
+ * Las pruebas consultan el catálogo como el propietario de los registros
+ * sembrados; los totales se comparan contra su línea base.
  */
 
 const ESTADOS: VideoStatusValue[] = [
@@ -53,6 +52,7 @@ const SEMBRADOS_POR_ESTADO: Record<VideoStatusValue, number> = {
   publicado: 1,
 };
 const TOTAL_SEMBRADOS = 7;
+const OWNER_ID = 'integration-catalog-owner';
 
 /** Futuro lejano: ningún video de otra suite puede ordenarse por delante. */
 const BASE_FECHA = Date.UTC(2999, 0, 1);
@@ -143,7 +143,12 @@ describe('US-A6 · Catálogo de contenidos (E2E con PostgreSQL real)', () => {
     const [fila] = await db
       .select({ total: count() })
       .from(schema.videos)
-      .where(eq(schema.videos.status, estado));
+      .where(
+        and(
+          eq(schema.videos.status, estado),
+          eq(schema.videos.owner_id, OWNER_ID),
+        ),
+      );
     return Number(fila.total);
   }
 
@@ -159,6 +164,7 @@ describe('US-A6 · Catálogo de contenidos (E2E con PostgreSQL real)', () => {
       object_key: `e2e-catalogo/${sufijo}.mp4`,
       minio_upload_id: `upload-${sufijo}`,
       size_bytes: 1_048_576,
+      owner_id: OWNER_ID,
       created_at: createdAt,
       ...(status === 'programado'
         ? { scheduled_at: new Date(createdAt.getTime() + 3_600_000) }
@@ -229,6 +235,12 @@ describe('US-A6 · Catálogo de contenidos (E2E con PostgreSQL real)', () => {
     }).compile();
 
     app = moduleRef.createNestApplication();
+    app.use(((request: Request, _response: Response, next: NextFunction) => {
+      (request as Request & { user?: { sub: string } }).user = {
+        sub: OWNER_ID,
+      };
+      next();
+    }) as RequestHandler);
     await app.listen(0, '127.0.0.1');
 
     publishSpy = vi.spyOn(

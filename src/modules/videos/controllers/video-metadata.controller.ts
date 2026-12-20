@@ -12,6 +12,7 @@ import {
   Post,
   Put,
   Query,
+  Req,
   ValidationPipe,
 } from '@nestjs/common';
 import {
@@ -26,7 +27,10 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { randomUUID } from 'node:crypto';
-import type { SessionValidator } from '../../../infrastructure/auth/session-validator.interface.js';
+import type {
+  RequestConIdentidadAutenticada,
+  SessionValidator,
+} from '../../../infrastructure/auth/session-validator.interface.js';
 import type { VideoRow } from '../../../db/schema.js';
 import { UpdateMetadataDto } from '../dto/update-metadata.dto.js';
 import {
@@ -78,16 +82,21 @@ export class VideoMetadataController {
   @ApiBadRequestResponse({
     description: 'status, page o size inválidos en los query params',
   })
+  @ApiUnauthorizedResponse({
+    description: 'La sesión no tiene identidad válida',
+  })
   async consultarCatalogo(
     @Query(new ValidationPipe({ transform: true, whitelist: true }))
     query: GetContentQueryDto,
     @Headers('x-correlation-id') correlationId?: string,
+    @Req() request?: RequestConIdentidadAutenticada,
   ): Promise<GetContentResponseDto<VideoRow>> {
+    const ownerId = await this.propietarioDe(request);
     this.logger.log(
       `Consultando catálogo [Status: ${query.status ?? 'todos'}] [Page: ${query.page ?? 1}] [Size: ${query.size ?? 10}] [CorrelationID: ${correlationId || 'N/A'}]`,
     );
 
-    return this.contentQueryService.obtenerContenidos(query);
+    return this.contentQueryService.obtenerContenidos(query, ownerId);
   }
 
   /** Transiciona un video en borrador a listo y persiste metadata inicial. */
@@ -100,19 +109,20 @@ export class VideoMetadataController {
   @ApiHeader(CORRELATION_ID_HEADER)
   @ApiOkResponse({ description: 'Video marcado en estado listo' })
   @ApiBadRequestResponse({ description: 'Metadatos inválidos' })
-  @ApiNotFoundResponse({ description: 'El video no existe' })
+  @ApiNotFoundResponse({ description: 'El video no existe o no es accesible' })
   @ApiConflictResponse({
     description: 'Transición de estado inválida para el estado actual',
   })
   @ApiUnauthorizedResponse({
-    description: 'El contenido no tiene un propietario verificable',
+    description: 'La sesión no tiene identidad válida',
   })
   async marcarComoListo(
     @Param('contentId', new ParseUUIDPipe()) contentId: string,
     @Body() dto: UpdateMetadataDto,
     @Headers('x-correlation-id') correlationId?: string,
+    @Req() request?: RequestConIdentidadAutenticada,
   ): Promise<{ contentId: string; status: 'listo' }> {
-    await this.sessionValidator.validar();
+    const ownerId = await this.propietarioDe(request);
 
     const finalCorrelationId = correlationId || randomUUID();
     this.logger.log(
@@ -121,6 +131,7 @@ export class VideoMetadataController {
 
     return this.videoStateService.marcarComoListo(
       contentId,
+      ownerId,
       dto,
       finalCorrelationId,
     );
@@ -136,20 +147,21 @@ export class VideoMetadataController {
   @ApiHeader(CORRELATION_ID_HEADER)
   @ApiOkResponse({ description: 'Nueva versión de metadatos creada' })
   @ApiBadRequestResponse({ description: 'Metadatos inválidos' })
-  @ApiNotFoundResponse({ description: 'El video no existe' })
+  @ApiNotFoundResponse({ description: 'El video no existe o no es accesible' })
   @ApiUnauthorizedResponse({
-    description: 'El contenido no tiene un propietario verificable',
+    description: 'La sesión no tiene identidad válida',
   })
   async actualizarMetadata(
     @Param('contentId', new ParseUUIDPipe()) contentId: string,
     @Body() dto: UpdateMetadataDto,
     @Headers('x-correlation-id') correlationId?: string,
+    @Req() request?: RequestConIdentidadAutenticada,
   ): Promise<{
     status: number;
     contentId: string;
     metadata: VideoMetadata;
   }> {
-    await this.sessionValidator.validar();
+    const ownerId = await this.propietarioDe(request);
 
     const finalCorrelationId = correlationId || randomUUID();
     this.logger.log(
@@ -158,6 +170,7 @@ export class VideoMetadataController {
 
     return this.videoMetadataService.actualizarMetadatos(
       contentId,
+      ownerId,
       dto,
       finalCorrelationId,
     );
@@ -172,20 +185,27 @@ export class VideoMetadataController {
   @ApiBadRequestResponse({
     description: 'El parámetro contentId no tiene formato UUID válido',
   })
-  @ApiNotFoundResponse({ description: 'El video no existe' })
+  @ApiNotFoundResponse({
+    description: 'El video privado no existe o no es accesible',
+  })
+  @ApiUnauthorizedResponse({
+    description: 'La sesión no tiene identidad válida',
+  })
   async obtenerMetadata(
     @Param('contentId', new ParseUUIDPipe()) contentId: string,
     @Headers('x-correlation-id') correlationId?: string,
+    @Req() request?: RequestConIdentidadAutenticada,
   ): Promise<{
     status: number;
     contentId: string;
     metadata: VideoMetadata | null;
   }> {
+    const ownerId = await this.propietarioDe(request);
     this.logger.log(
       `Consultando metadatos [ContentID: ${contentId}] [CorrelationID: ${correlationId || 'N/A'}]`,
     );
 
-    return this.videoMetadataService.obtenerMetadatos(contentId);
+    return this.videoMetadataService.obtenerMetadatos(contentId, ownerId);
   }
 
   /**
@@ -207,20 +227,27 @@ export class VideoMetadataController {
     description: 'El parámetro contentId no tiene formato UUID válido',
   })
   @ApiNotFoundResponse({
-    description: 'El contenido no existe',
+    description: 'El contenido privado no existe o no es accesible',
     type: ContentNotFoundErrorDto,
+  })
+  @ApiUnauthorizedResponse({
+    description: 'La sesión no tiene identidad válida',
   })
   async obtenerHistorial(
     @Param('contentId', new ParseUUIDPipe()) contentId: string,
     @Headers('x-correlation-id') correlationId?: string,
+    @Req() request?: RequestConIdentidadAutenticada,
   ): Promise<ContentHistoryResponseDto> {
-    await this.sessionValidator.validar();
+    const ownerId = await this.propietarioDe(request);
 
     this.logger.log(
       `Consultando historial y estado actual [ContentID: ${contentId}] [CorrelationID: ${correlationId || 'N/A'}]`,
     );
 
-    return this.videoMetadataService.obtenerHistorialConEstado(contentId);
+    return this.videoMetadataService.obtenerHistorialConEstado(
+      contentId,
+      ownerId,
+    );
   }
 
   /**
@@ -237,21 +264,29 @@ export class VideoMetadataController {
   @ApiBadRequestResponse({
     description: 'El parámetro contentId no tiene formato UUID válido',
   })
-  @ApiNotFoundResponse({ description: 'El video no existe' })
+  @ApiNotFoundResponse({ description: 'El video no existe o no es accesible' })
+  @ApiUnauthorizedResponse({
+    description: 'La sesión no tiene identidad válida',
+  })
   async obtenerMetadatosConHistorial(
     @Param('contentId', new ParseUUIDPipe()) contentId: string,
     @Headers('x-correlation-id') correlationId?: string,
+    @Req() request?: RequestConIdentidadAutenticada,
   ): Promise<{
     status: number;
     contentId: string;
     metadata: VideoMetadata | null;
     historial: VideoMetadata[];
   }> {
+    const ownerId = await this.propietarioDe(request);
     this.logger.log(
       `Consultando metadatos e historial [ContentID: ${contentId}] [CorrelationID: ${correlationId || 'N/A'}]`,
     );
 
-    return this.videoMetadataService.obtenerMetadatosConHistorial(contentId);
+    return this.videoMetadataService.obtenerMetadatosConHistorial(
+      contentId,
+      ownerId,
+    );
   }
 
   /** Lee una versión puntual de metadatos del video. */
@@ -270,20 +305,39 @@ export class VideoMetadataController {
   @ApiBadRequestResponse({
     description: 'contentId o número de versión inválido',
   })
-  @ApiNotFoundResponse({ description: 'El video o la versión no existe' })
+  @ApiNotFoundResponse({
+    description: 'El video o la versión no existe o no es accesible',
+  })
+  @ApiUnauthorizedResponse({
+    description: 'La sesión no tiene identidad válida',
+  })
   async obtenerVersion(
     @Param('contentId', new ParseUUIDPipe()) contentId: string,
     @Param('version', ParseIntPipe) version: number,
     @Headers('x-correlation-id') correlationId?: string,
+    @Req() request?: RequestConIdentidadAutenticada,
   ): Promise<{
     status: number;
     contentId: string;
     metadata: VideoMetadata;
   }> {
+    const ownerId = await this.propietarioDe(request);
     this.logger.log(
       `Consultando versión ${version} de metadatos [ContentID: ${contentId}] [CorrelationID: ${correlationId || 'N/A'}]`,
     );
 
-    return this.videoMetadataService.obtenerVersion(contentId, version);
+    return this.videoMetadataService.obtenerVersion(
+      contentId,
+      ownerId,
+      version,
+    );
+  }
+
+  private async propietarioDe(
+    request?: RequestConIdentidadAutenticada,
+  ): Promise<string> {
+    await this.sessionValidator.validar(request);
+    const { sub } = await this.sessionValidator.obtenerIdentidad(request);
+    return sub;
   }
 }

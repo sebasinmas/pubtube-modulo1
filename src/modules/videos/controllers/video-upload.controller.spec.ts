@@ -103,7 +103,7 @@ describe('VideoUploadController', () => {
   };
   let repository: {
     crearBorrador: Mock<VideoRepository['crearBorrador']>;
-    buscarPorId: Mock<VideoRepository['buscarPorId']>;
+    buscarPorIdYPropietario: Mock<VideoRepository['buscarPorIdYPropietario']>;
     buscarPorChecksum: Mock<VideoRepository['buscarPorChecksum']>;
     marcarComoSubido: Mock<VideoRepository['marcarComoSubido']>;
     eliminar: Mock<VideoRepository['eliminar']>;
@@ -159,8 +159,8 @@ describe('VideoUploadController', () => {
         .mockImplementation(({ checksum_declarado = null, ...input }) =>
           Promise.resolve(videoRow({ ...input, checksum_declarado })),
         ),
-      buscarPorId: vi
-        .fn<VideoRepository['buscarPorId']>()
+      buscarPorIdYPropietario: vi
+        .fn<VideoRepository['buscarPorIdYPropietario']>()
         .mockResolvedValue(videoRow()),
       buscarPorChecksum: vi
         .fn<VideoRepository['buscarPorChecksum']>()
@@ -168,7 +168,7 @@ describe('VideoUploadController', () => {
       eliminar: vi.fn<VideoRepository['eliminar']>().mockResolvedValue(),
       marcarComoSubido: vi
         .fn<VideoRepository['marcarComoSubido']>()
-        .mockImplementation(async (id, checksum, alActualizar) => {
+        .mockImplementation(async (id, _ownerId, checksum, alActualizar) => {
           const fila = videoRow({ id, checksum_sha256: checksum });
           await alActualizar?.(fila, TX);
           return fila;
@@ -415,7 +415,7 @@ describe('VideoUploadController', () => {
     });
 
     it('responde 404 si la sesión no existe, sin firmar nada', async () => {
-      repository.buscarPorId.mockResolvedValueOnce(null);
+      repository.buscarPorIdYPropietario.mockResolvedValueOnce(null);
 
       await expect(controller.getPresignedUrl(SESSION_ID, 1)).rejects.toThrow(
         NotFoundException,
@@ -453,7 +453,7 @@ describe('VideoUploadController', () => {
     });
 
     it('responde 404 si la sesión no existe', async () => {
-      repository.buscarPorId.mockResolvedValueOnce(null);
+      repository.buscarPorIdYPropietario.mockResolvedValueOnce(null);
 
       await expect(controller.getUploadStatus(SESSION_ID, '')).rejects.toThrow(
         NotFoundException,
@@ -522,6 +522,7 @@ describe('VideoUploadController', () => {
       );
       expect(repository.marcarComoSubido).toHaveBeenCalledWith(
         SESSION_ID,
+        OWNER_ID,
         CHECKSUM_CALCULADO,
         expect.any(Function),
       );
@@ -566,20 +567,20 @@ describe('VideoUploadController', () => {
       );
     });
 
-    it('rechaza una sesión legada sin propietario antes de completar el multipart', async () => {
-      repository.buscarPorId.mockResolvedValueOnce(
+    it('oculta una sesión legada sin propietario con 404 uniforme', async () => {
+      repository.buscarPorIdYPropietario.mockResolvedValueOnce(
         videoRow({ owner_id: null }),
       );
 
       await expect(
         controller.completeUpload(SESSION_ID, body, 'corr-id'),
-      ).rejects.toThrow(UnauthorizedException);
+      ).rejects.toThrow(NotFoundException);
       expect(minio.completeMultipartUpload).not.toHaveBeenCalled();
       expect(broker.publish).not.toHaveBeenCalled();
     });
 
     it('responde 404 si la sesión no existe, sin tocar el storage', async () => {
-      repository.buscarPorId.mockResolvedValueOnce(null);
+      repository.buscarPorIdYPropietario.mockResolvedValueOnce(null);
 
       await expect(
         controller.completeUpload(SESSION_ID, body, ''),
@@ -643,7 +644,7 @@ describe('VideoUploadController', () => {
     });
 
     it('es idempotente: si la sesión ya se completó devuelve el mismo resultado sin tocar S3 ni republicar', async () => {
-      repository.buscarPorId.mockResolvedValueOnce(
+      repository.buscarPorIdYPropietario.mockResolvedValueOnce(
         videoRow({ checksum_sha256: CHECKSUM_CALCULADO }),
       );
 
@@ -691,7 +692,7 @@ describe('VideoUploadController', () => {
 
     describe('verificación de integridad (US-A5)', () => {
       it('publica si el hash calculado coincide con el declarado', async () => {
-        repository.buscarPorId.mockResolvedValueOnce(
+        repository.buscarPorIdYPropietario.mockResolvedValueOnce(
           videoRow({ checksum_declarado: CHECKSUM_CALCULADO }),
         );
 
@@ -703,7 +704,7 @@ describe('VideoUploadController', () => {
       });
 
       it('responde 422 INTEGRITY_CHECK_FAILED, elimina objeto y sesión y no publica', async () => {
-        repository.buscarPorId.mockResolvedValueOnce(
+        repository.buscarPorIdYPropietario.mockResolvedValueOnce(
           videoRow({ checksum_declarado: CHECKSUM_DISTINTO }),
         );
 
@@ -725,7 +726,7 @@ describe('VideoUploadController', () => {
       });
 
       it('responde 422 aunque falle la limpieza del objeto', async () => {
-        repository.buscarPorId.mockResolvedValueOnce(
+        repository.buscarPorIdYPropietario.mockResolvedValueOnce(
           videoRow({ checksum_declarado: CHECKSUM_DISTINTO }),
         );
         minio.eliminarObjeto.mockRejectedValueOnce(new Error('S3 caído'));
@@ -741,6 +742,7 @@ describe('VideoUploadController', () => {
 
         expect(repository.marcarComoSubido).toHaveBeenCalledWith(
           SESSION_ID,
+          OWNER_ID,
           CHECKSUM_CALCULADO,
           expect.any(Function),
         );
@@ -800,7 +802,9 @@ describe('VideoUploadController', () => {
     it.each(endpoints)(
       '%s responde 409, aborta el multipart y elimina la sesión si otra carga ya se completó',
       async (_caso, llamar) => {
-        repository.buscarPorId.mockResolvedValueOnce(sesionConChecksum());
+        repository.buscarPorIdYPropietario.mockResolvedValueOnce(
+          sesionConChecksum(),
+        );
         repository.buscarPorChecksum.mockResolvedValueOnce(otroYaCompletado());
 
         expect(await cuerpoDelError(llamar())).toEqual({
@@ -823,7 +827,9 @@ describe('VideoUploadController', () => {
     );
 
     it('no detiene la sesión si el checksum encontrado es el suyo propio', async () => {
-      repository.buscarPorId.mockResolvedValueOnce(sesionConChecksum());
+      repository.buscarPorIdYPropietario.mockResolvedValueOnce(
+        sesionConChecksum(),
+      );
       repository.buscarPorChecksum.mockResolvedValueOnce(
         videoRow({ checksum_sha256: CHECKSUM_CALCULADO }),
       );
@@ -841,7 +847,9 @@ describe('VideoUploadController', () => {
     });
 
     it('responde 409 aunque falle el abort del multipart', async () => {
-      repository.buscarPorId.mockResolvedValueOnce(sesionConChecksum());
+      repository.buscarPorIdYPropietario.mockResolvedValueOnce(
+        sesionConChecksum(),
+      );
       repository.buscarPorChecksum.mockResolvedValueOnce(otroYaCompletado());
       minio.abortarMultipartUpload.mockRejectedValueOnce(
         new Error('NoSuchUpload'),

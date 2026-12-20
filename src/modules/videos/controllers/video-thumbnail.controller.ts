@@ -8,6 +8,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Req,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
@@ -23,9 +24,13 @@ import {
   ApiOperation,
   ApiPayloadTooLargeResponse,
   ApiTags,
+  ApiUnauthorizedResponse,
   ApiUnsupportedMediaTypeResponse,
 } from '@nestjs/swagger';
-import type { SessionValidator } from '../../../infrastructure/auth/session-validator.interface.js';
+import type {
+  RequestConIdentidadAutenticada,
+  SessionValidator,
+} from '../../../infrastructure/auth/session-validator.interface.js';
 import { VideoThumbnailService } from '../services/video-thumbnail.service.js';
 import { UploadThumbnailResponseDto } from '../dto/upload-thumbnail.dto.js';
 
@@ -82,6 +87,9 @@ export class VideoThumbnailController {
     description: 'Falta el archivo (campo "file") o el id no es un UUID',
   })
   @ApiNotFoundResponse({ description: 'El video no existe' })
+  @ApiUnauthorizedResponse({
+    description: 'La sesión no tiene identidad válida',
+  })
   @ApiConflictResponse({
     description: 'El video ya está publicado: su miniatura no se puede cambiar',
   })
@@ -93,8 +101,11 @@ export class VideoThumbnailController {
     @Param('id', new ParseUUIDPipe()) id: string,
     @UploadedFile() archivo: Express.Multer.File | undefined,
     @Headers('x-correlation-id') correlationId?: string,
+    @Req() request?: RequestConIdentidadAutenticada,
   ): Promise<UploadThumbnailResponseDto> {
-    await this.sessionValidator.validar();
+    await this.sessionValidator.validar(request);
+    const { sub: ownerId } =
+      await this.sessionValidator.obtenerIdentidad(request);
 
     this.logger.log(
       `Subiendo miniatura [ContentID: ${id}] [CorrelationID: ${correlationId || 'N/A'}]`,
@@ -106,6 +117,6 @@ export class VideoThumbnailController {
       );
     }
 
-    return this.thumbnailService.subirMiniatura(id, archivo);
+    return this.thumbnailService.subirMiniatura(id, ownerId, archivo);
   }
 }

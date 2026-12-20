@@ -2,14 +2,13 @@ import {
   Injectable,
   BadRequestException,
   ConflictException,
-  NotFoundException,
   Inject,
 } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { metadataVersions, videos } from '../../../db/schema.js';
 import type { DrizzleDb } from '../../../db/types.js';
 import { MessageBrokerService } from '../../../infrastructure/messaging/message-broker.service.js';
-import { propietarioNoVerificado } from '../video.errors.js';
+import { contenidoNoEncontrado } from '../video.errors.js';
 
 export interface MetadataPayload {
   title: string;
@@ -29,6 +28,7 @@ export class VideoStateService {
 
   async marcarComoListo(
     contentId: string,
+    ownerId: string,
     metadata: MetadataPayload,
     correlationId?: string,
   ): Promise<{ contentId: string; status: 'listo' }> {
@@ -48,14 +48,11 @@ export class VideoStateService {
       const [video] = await tx
         .select()
         .from(videos)
-        .where(eq(videos.id, contentId))
+        .where(and(eq(videos.id, contentId), eq(videos.owner_id, ownerId)))
         .for('update')
         .limit(1);
 
-      if (!video) throw new NotFoundException('Video no encontrado');
-      if (!video.owner_id || video.owner_id.trim().length === 0) {
-        throw propietarioNoVerificado();
-      }
+      if (!video || video.owner_id !== ownerId) throw contenidoNoEncontrado();
       if (video.status !== 'borrador') {
         throw new ConflictException(
           'Solo se puede marcar como listo un video en borrador',
@@ -65,7 +62,7 @@ export class VideoStateService {
       await tx
         .update(videos)
         .set({ status: 'listo' })
-        .where(eq(videos.id, contentId));
+        .where(and(eq(videos.id, contentId), eq(videos.owner_id, ownerId)));
 
       await tx.insert(metadataVersions).values({
         videoId: contentId,
@@ -81,7 +78,7 @@ export class VideoStateService {
         'm1.metadata.updated',
         {
           contentId,
-          ownerId: video.owner_id,
+          ownerId,
           version: 1,
           title: metadata.title,
           tags: metadata.tags || [],
@@ -103,6 +100,7 @@ export class VideoStateService {
 
   async marcarComoProgramado(
     contentId: string,
+    ownerId: string,
     scheduledAt: Date,
   ): Promise<void> {
     if (!(scheduledAt instanceof Date) || isNaN(scheduledAt.getTime())) {
@@ -117,12 +115,11 @@ export class VideoStateService {
       const [video] = await tx
         .select()
         .from(videos)
-        .where(eq(videos.id, contentId))
+        .where(and(eq(videos.id, contentId), eq(videos.owner_id, ownerId)))
         .for('update')
         .limit(1);
 
-      if (!video)
-        throw new NotFoundException(`Video ${contentId} no encontrado`);
+      if (!video || video.owner_id !== ownerId) throw contenidoNoEncontrado();
       if (video.status !== 'listo') {
         throw new BadRequestException(
           'Solo se puede programar un video que esté en estado "listo"',
@@ -132,7 +129,7 @@ export class VideoStateService {
       await tx
         .update(videos)
         .set({ status: 'programado', scheduled_at: scheduledAt })
-        .where(eq(videos.id, contentId));
+        .where(and(eq(videos.id, contentId), eq(videos.owner_id, ownerId)));
     });
   }
 }

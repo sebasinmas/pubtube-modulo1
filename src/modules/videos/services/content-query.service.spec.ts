@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { desc } from 'drizzle-orm';
 import { getTableConfig } from 'drizzle-orm/pg-core';
-import { videos, type VideoRow } from '../../../db/schema.js';
+import { metadataVersions, videos, type VideoRow } from '../../../db/schema.js';
 import type { DrizzleDb } from '../../../db/types.js';
 import type { GetContentQueryDto } from '../dto/get-content.dto.js';
 import { VideoStatus } from '../video.entity.js';
@@ -14,6 +14,7 @@ interface MockDbOptions {
 
 interface MockQueryChain {
   from: () => MockQueryChain;
+  leftJoin: () => MockQueryChain;
   where: (condition: unknown) => MockQueryChain;
   orderBy: (...args: unknown[]) => MockQueryChain;
   limit: (limitVal: number) => MockQueryChain;
@@ -53,8 +54,19 @@ function createMockDb(options: MockDbOptions = {}) {
     offsetValue?: number;
   }> = [];
 
+  const metadataActual = {
+    videoId: metadataVersions.videoId,
+    visibility: metadataVersions.visibility,
+  };
+  const distinctQuery = {
+    from: vi.fn(() => distinctQuery),
+    orderBy: vi.fn(() => distinctQuery),
+    as: vi.fn(() => metadataActual),
+  };
+
   const selectMock = vi.fn((fields?: unknown) => {
-    const isCount = fields !== undefined;
+    const isCount =
+      typeof fields === 'object' && fields !== null && 'count' in fields;
     const currentQuery = {
       isCount,
       whereClause: undefined as unknown,
@@ -66,6 +78,7 @@ function createMockDb(options: MockDbOptions = {}) {
     const result = isCount ? [{ count: total }] : items;
     const chain: MockQueryChain = Object.assign(Promise.resolve(result), {
       from: vi.fn(() => chain),
+      leftJoin: vi.fn(() => chain),
       where: vi.fn((condition: unknown) => {
         currentQuery.whereClause = condition;
         return chain;
@@ -90,12 +103,14 @@ function createMockDb(options: MockDbOptions = {}) {
 
   const db = {
     select: selectMock,
+    selectDistinctOn: vi.fn(() => distinctQuery),
   };
 
   return { db: db as unknown as DrizzleDb, selectMock, queries };
 }
 
 describe('ContentQueryService.obtenerContenidos', () => {
+  const OWNER_ID = 'catalog-owner';
   it('aplica valores por defecto (page=1, size=10) cuando no vienen definidos en el query', async () => {
     const { db, queries } = createMockDb({
       items: [crearVideoRowFixture('video-default')],
@@ -103,7 +118,10 @@ describe('ContentQueryService.obtenerContenidos', () => {
     });
     const service = new ContentQueryService(db);
 
-    const resultado = await service.obtenerContenidos({} as GetContentQueryDto);
+    const resultado = await service.obtenerContenidos(
+      {} as GetContentQueryDto,
+      OWNER_ID,
+    );
 
     expect(resultado.currentPage).toBe(1);
     expect(resultado.totalItems).toBe(1);
@@ -121,7 +139,10 @@ describe('ContentQueryService.obtenerContenidos', () => {
     });
     const service = new ContentQueryService(db);
 
-    const resultado = await service.obtenerContenidos({ page: 1, size: 10 });
+    const resultado = await service.obtenerContenidos(
+      { page: 1, size: 10 },
+      OWNER_ID,
+    );
 
     expect(resultado.currentPage).toBe(1);
     expect(resultado.totalItems).toBe(1);
@@ -139,7 +160,10 @@ describe('ContentQueryService.obtenerContenidos', () => {
     });
     const service = new ContentQueryService(db);
 
-    const resultado = await service.obtenerContenidos({ page: 3, size: 15 });
+    const resultado = await service.obtenerContenidos(
+      { page: 3, size: 15 },
+      OWNER_ID,
+    );
 
     expect(resultado.currentPage).toBe(3);
     expect(resultado.totalItems).toBe(50);
@@ -154,11 +178,14 @@ describe('ContentQueryService.obtenerContenidos', () => {
     const { db, queries } = createMockDb({ items: [], total: 0 });
     const service = new ContentQueryService(db);
 
-    await service.obtenerContenidos({
-      page: 1,
-      size: 10,
-      status: VideoStatus.LISTO,
-    });
+    await service.obtenerContenidos(
+      {
+        page: 1,
+        size: 10,
+        status: VideoStatus.LISTO,
+      },
+      OWNER_ID,
+    );
 
     const itemsQuery = queries.find((q) => !q.isCount);
     const countQuery = queries.find((q) => q.isCount);
@@ -167,17 +194,17 @@ describe('ContentQueryService.obtenerContenidos', () => {
     expect(countQuery?.whereClause).toBeDefined();
   });
 
-  it('no aplica filtro where por status cuando es omitido', async () => {
+  it('mantiene el filtro de propietario cuando se omite status', async () => {
     const { db, queries } = createMockDb({ items: [], total: 0 });
     const service = new ContentQueryService(db);
 
-    await service.obtenerContenidos({ page: 1, size: 10 });
+    await service.obtenerContenidos({ page: 1, size: 10 }, OWNER_ID);
 
     const itemsQuery = queries.find((q) => !q.isCount);
     const countQuery = queries.find((q) => q.isCount);
 
-    expect(itemsQuery?.whereClause).toBeUndefined();
-    expect(countQuery?.whereClause).toBeUndefined();
+    expect(itemsQuery?.whereClause).toBeDefined();
+    expect(countQuery?.whereClause).toBeDefined();
   });
 
   it('ejecuta la consulta de items y el count en paralelo', async () => {
@@ -187,7 +214,7 @@ describe('ContentQueryService.obtenerContenidos', () => {
     });
     const service = new ContentQueryService(db);
 
-    await service.obtenerContenidos({ page: 1, size: 10 });
+    await service.obtenerContenidos({ page: 1, size: 10 }, OWNER_ID);
 
     expect(selectMock).toHaveBeenCalledTimes(2);
     expect(queries).toHaveLength(2);
@@ -199,11 +226,14 @@ describe('ContentQueryService.obtenerContenidos', () => {
     const { db } = createMockDb({ items: [], total: 0 });
     const service = new ContentQueryService(db);
 
-    const resultado = await service.obtenerContenidos({
-      page: 1,
-      size: 10,
-      status: VideoStatus.PUBLICADO,
-    });
+    const resultado = await service.obtenerContenidos(
+      {
+        page: 1,
+        size: 10,
+        status: VideoStatus.PUBLICADO,
+      },
+      OWNER_ID,
+    );
 
     expect(resultado).toEqual({
       items: [],
@@ -217,7 +247,7 @@ describe('ContentQueryService.obtenerContenidos', () => {
     const { db, queries } = createMockDb({ items: [], total: 0 });
     const service = new ContentQueryService(db);
 
-    await service.obtenerContenidos({ page: 1, size: 10 });
+    await service.obtenerContenidos({ page: 1, size: 10 }, OWNER_ID);
 
     const itemsQuery = queries.find((q) => !q.isCount);
     expect(itemsQuery?.orderByArgs).toHaveLength(2);

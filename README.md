@@ -73,7 +73,11 @@ Todos los eventos se envuelven en un `EventEnvelope` (`id`, `type`, `version`, `
 
 M1 **solo publica**, en el exchange topic durable `pubtube.events` (el `type` es la routing key): `m1.video.uploaded`, `m1.metadata.updated` y `m1.video.published`. Las colas y bindings pertenecen a los consumidores.
 
-`m1.video.uploaded` y `m1.metadata.updated` usan el contrato v2 e incluyen `payload.ownerId`, el `sub` de la sesión autenticada. La identidad debe llegar en `request.user.sub` desde el adaptador de autenticación externo. Los contenidos previos sin propietario permanecen sin atribución y las operaciones que emitirían esos eventos responden `UNAUTHORIZED`; ver [`ownership-events-v2.md`](docs/contratos/ownership-events-v2.md).
+`m1.video.uploaded` y `m1.metadata.updated` usan el contrato v2 e incluyen `payload.ownerId`, el `sub` de la sesión autenticada. La identidad debe llegar en `request.user.sub` desde el adaptador de autenticación externo. Ver [`ownership-events-v2.md`](docs/contratos/ownership-events-v2.md).
+
+### Acceso al contenido
+
+Todas las operaciones sobre recursos de contenido requieren una identidad verificada en `request.user.sub`; sin ella responden `401 UNAUTHORIZED`. El endpoint de salud queda público. El propietario puede consultar y modificar su contenido en cualquier estado. El catálogo muestra el contenido propio y el contenido con visibilidad `public`. Una identidad autenticada puede leer los metadatos vigentes de contenido `public` y `unlisted` por ID; `unlisted` no aparece en el catálogo. El contenido `private`, las miniaturas, los cambios de estado, las sesiones de subida y el historial/versiones solo son accesibles por su propietario. El historial queda restringido al propietario porque puede incluir revisiones que tuvieron otra visibilidad. Las rutas de contenido privado inaccesible responden `404 CONTENT_NOT_FOUND`, igual que un ID inexistente. No hay ACL de compartición individual en M1; `unlisted` representa el acceso por enlace conocido.
 
 El evento se guarda en la tabla `outbox_events` en la misma transacción que el cambio y un relay lo envía después del commit. Si RabbitMQ no está, la API sigue respondiendo y los eventos quedan pendientes. La entrega es *at-least-once*: los consumidores deben deduplicar por `id`. Un mensaje que no llega a ninguna cola no se da por publicado.
 

@@ -8,8 +8,8 @@ export interface IdentidadAutenticada {
 }
 
 export interface SessionValidator {
-  // De momento se asume que las peticiónes que se reciben ya fueron validadas previamente
-  validar(): Promise<true>;
+  // La capa de M4 verifica la sesión e instala request.user antes de llegar a M1.
+  validar(request?: RequestConIdentidadAutenticada): Promise<true>;
   /** Obtiene el sub ya verificado por la capa de autenticación externa. */
   obtenerIdentidad(
     request?: RequestConIdentidadAutenticada,

@@ -8,8 +8,9 @@ import type {
 // La capa externa autentica y establece request.user; este módulo no valida JWT.
 @Injectable()
 export class SessionValidatorService implements SessionValidator {
-  async validar(): Promise<true> {
-    return Promise.resolve(true);
+  async validar(request?: RequestConIdentidadAutenticada): Promise<true> {
+    await this.obtenerIdentidad(request);
+    return true;
   }
 
   obtenerIdentidad(
