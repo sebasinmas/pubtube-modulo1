@@ -10,6 +10,7 @@ import { AppModule } from '../../src/app.module.js';
 import { videos } from '../../src/db/schema.js';
 import type { DrizzleDb } from '../../src/db/types.js';
 import { escucharEventos, type Escucha } from './helpers/eventos.js';
+import { iniciarM3AuthDePrueba } from './helpers/m3-auth.js';
 
 /*
   Integración real de US-A1: sin mocks. Levanta la app de Nest completa
@@ -24,12 +25,14 @@ import { escucharEventos, type Escucha } from './helpers/eventos.js';
  */
 
 describe('POST /api/content — flujo real de subida (US-A1)', () => {
-  const OWNER_ID = 'integration-owner-anonimo-01';
+  const OWNER_ID = '11111111-1111-4111-8111-111111111111';
   let app: INestApplication;
   let db: DrizzleDb;
   let escucha: Escucha;
+  let m3Auth: Awaited<ReturnType<typeof iniciarM3AuthDePrueba>> | undefined;
 
   beforeAll(async () => {
+    m3Auth = await iniciarM3AuthDePrueba({ [OWNER_ID]: OWNER_ID });
     escucha = await escucharEventos();
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
@@ -37,9 +40,7 @@ describe('POST /api/content — flujo real de subida (US-A1)', () => {
 
     app = moduleRef.createNestApplication();
     app.use(((request: Request, _response: Response, next: NextFunction) => {
-      (request as Request & { user?: { sub: string } }).user = {
-        sub: OWNER_ID,
-      };
+      request.headers.authorization ??= `Bearer ${OWNER_ID}`;
       next();
     }) as RequestHandler);
     await app.init();
@@ -50,6 +51,7 @@ describe('POST /api/content — flujo real de subida (US-A1)', () => {
   afterAll(async () => {
     await app?.close();
     await escucha?.cerrar();
+    await m3Auth?.cerrar();
   });
 
   it('sube un archivo de 1MB, lo persiste en "borrador" y publica m1.video.uploaded en RabbitMQ con el envelope completo', async () => {

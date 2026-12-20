@@ -24,6 +24,7 @@ import { AppModule } from '../../src/app.module.js';
 import * as schema from '../../src/db/schema.js';
 import type { VideoStatusValue } from '../../src/db/schema.js';
 import { MessageBrokerService } from '../../src/infrastructure/messaging/message-broker.service.js';
+import { iniciarM3AuthDePrueba } from './helpers/m3-auth.js';
 
 /**
  * US-A2.5 · API de Consulta de Historial y Estado Actual — pruebas E2E.
@@ -42,7 +43,7 @@ const ESTADOS_EDITORIALES: VideoStatusValue[] = [
   'programado',
   'publicado',
 ];
-const OWNER_ID = 'integration-history-owner';
+const OWNER_ID = '44444444-4444-4444-8444-444444444444';
 
 type Visibilidad = 'public' | 'private' | 'unlisted';
 
@@ -140,6 +141,7 @@ describe('US-A2.5 · Consulta de Historial y Estado Actual (E2E con PostgreSQL r
   let pool: Pool;
   let db: NodePgDatabase<typeof schema>;
   let publishSpy: MockInstance<MessageBrokerService['publish']>;
+  let m3Auth: Awaited<ReturnType<typeof iniciarM3AuthDePrueba>> | undefined;
 
   const videosCreados: string[] = [];
 
@@ -193,6 +195,7 @@ describe('US-A2.5 · Consulta de Historial y Estado Actual (E2E con PostgreSQL r
 
   beforeAll(async () => {
     aplicarDefaultsDeEntornoDePrueba();
+    m3Auth = await iniciarM3AuthDePrueba({ [OWNER_ID]: OWNER_ID });
 
     pool = new Pool({ connectionString: construirDatabaseUrl() });
     await esperarBaseDeDatos(pool);
@@ -210,9 +213,7 @@ describe('US-A2.5 · Consulta de Historial y Estado Actual (E2E con PostgreSQL r
 
     app = moduleRef.createNestApplication();
     app.use(((request: Request, _response: Response, next: NextFunction) => {
-      (request as Request & { user?: { sub: string } }).user = {
-        sub: OWNER_ID,
-      };
+      request.headers.authorization ??= `Bearer ${OWNER_ID}`;
       next();
     }) as RequestHandler);
     app.useGlobalPipes(
@@ -245,6 +246,7 @@ describe('US-A2.5 · Consulta de Historial y Estado Actual (E2E con PostgreSQL r
     await app?.close();
     await dbApp?.$client?.end();
     await pool?.end();
+    await m3Auth?.cerrar();
   });
 
   // ═════════════════════════════════════════════════════════════

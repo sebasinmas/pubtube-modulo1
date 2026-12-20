@@ -22,12 +22,14 @@ import {
   ApiBadRequestResponse,
   ApiConflictResponse,
   ApiCreatedResponse,
+  ApiForbiddenResponse,
   ApiGoneResponse,
   ApiHeader,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
   ApiPayloadTooLargeResponse,
+  ApiServiceUnavailableResponse,
   ApiTags,
   ApiUnauthorizedResponse,
   ApiUnprocessableEntityResponse,
@@ -85,12 +87,12 @@ function normalizarChecksumDeclarado(valor: unknown): string | null {
 
 export const MENSAJE_DUPLICADO = 'Este video ya existe en el catálogo';
 
-function contenidoDuplicado(existingContentId: string): ConflictException {
+function contenidoDuplicado(existingContentId?: string): ConflictException {
   return new ConflictException({
     statusCode: 409,
     error: 'DUPLICATE_CONTENT',
     message: MENSAJE_DUPLICADO,
-    existingContentId,
+    ...(existingContentId ? { existingContentId } : {}),
   });
 }
 
@@ -133,6 +135,12 @@ export class VideoUploadController {
   @ApiPayloadTooLargeResponse({ description: 'sizeBytes excede el máximo' })
   @ApiUnauthorizedResponse({
     description: 'La sesión no incluye una identidad autenticada verificable',
+  })
+  @ApiForbiddenResponse({
+    description: 'M3 confirmó que el Bearer no corresponde a un usuario',
+  })
+  @ApiServiceUnavailableResponse({
+    description: 'M3 no está disponible o devolvió una respuesta inválida',
   })
   async initUpload(
     @Body() payload: InitUploadDto,
@@ -182,9 +190,11 @@ export class VideoUploadController {
         await this.videoRepository.buscarPorChecksum(checksumDeclarado);
       if (existente) {
         this.logger.warn(
-          `Carga duplicada rechazada [ExistingContentID: ${existente.id}] [CorrelationID: ${finalCorrelationId}]`,
+          `Carga duplicada rechazada [CorrelationID: ${finalCorrelationId}]`,
         );
-        throw contenidoDuplicado(existente.id);
+        throw contenidoDuplicado(
+          existente.owner_id === ownerId ? existente.id : undefined,
+        );
       }
     }
 
@@ -235,6 +245,12 @@ export class VideoUploadController {
   @ApiUnauthorizedResponse({
     description: 'La sesión no tiene identidad válida',
   })
+  @ApiForbiddenResponse({
+    description: 'M3 confirmó que el Bearer no corresponde a un usuario',
+  })
+  @ApiServiceUnavailableResponse({
+    description: 'M3 no está disponible o devolvió una respuesta inválida',
+  })
   @ApiConflictResponse({
     description:
       'Otra carga del mismo archivo ya se completó: se aborta el multipart, ' +
@@ -283,6 +299,12 @@ export class VideoUploadController {
   })
   @ApiUnauthorizedResponse({
     description: 'La sesión no tiene identidad válida',
+  })
+  @ApiForbiddenResponse({
+    description: 'M3 confirmó que el Bearer no corresponde a un usuario',
+  })
+  @ApiServiceUnavailableResponse({
+    description: 'M3 no está disponible o devolvió una respuesta inválida',
   })
   @ApiConflictResponse({
     description:
@@ -360,6 +382,12 @@ export class VideoUploadController {
   })
   @ApiUnauthorizedResponse({
     description: 'La sesión no tiene identidad válida',
+  })
+  @ApiForbiddenResponse({
+    description: 'M3 confirmó que el Bearer no corresponde a un usuario',
+  })
+  @ApiServiceUnavailableResponse({
+    description: 'M3 no está disponible o devolvió una respuesta inválida',
   })
   async completeUpload(
     @Param('sessionId', new ParseUUIDPipe()) sessionId: string,
@@ -485,10 +513,12 @@ export class VideoUploadController {
       // Carrera: otra carga del mismo archivo se completó primero y el
       // índice único rechazó esta.
       this.logger.warn(
-        `Carga duplicada al completar [SessionID: ${sessionId}] [ExistingContentID: ${error.existingContentId}] [CorrelationID: ${finalCorrelationId}]`,
+        `Carga duplicada al completar [SessionID: ${sessionId}] [CorrelationID: ${finalCorrelationId}]`,
       );
       await this.descartarCarga(video, 'ensamblada');
-      throw contenidoDuplicado(error.existingContentId);
+      throw contenidoDuplicado(
+        error.existingOwnerId === ownerId ? error.existingContentId : undefined,
+      );
     }
     if (!videoActualizado) {
       throw contenidoNoEncontrado();
@@ -519,10 +549,12 @@ export class VideoUploadController {
     if (!existente || existente.id === video.id) return;
 
     this.logger.warn(
-      `Subida en curso detenida por duplicado [SessionID: ${video.id}] [ExistingContentID: ${existente.id}]`,
+      `Subida en curso detenida por duplicado [SessionID: ${video.id}]`,
     );
     await this.descartarCarga(video, 'en-curso');
-    throw contenidoDuplicado(existente.id);
+    throw contenidoDuplicado(
+      existente.owner_id === video.owner_id ? existente.id : undefined,
+    );
   }
 
   private async propietarioDe(

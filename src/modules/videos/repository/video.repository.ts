@@ -107,7 +107,11 @@ export class VideoRepository {
 
       const existente = await this.buscarPorChecksum(checksumSha256);
       if (!existente) throw error;
-      throw new ChecksumDuplicadoError(checksumSha256, existente.id);
+      throw new ChecksumDuplicadoError(
+        checksumSha256,
+        existente.id,
+        existente.owner_id,
+      );
     }
   }
 

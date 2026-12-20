@@ -2,12 +2,6 @@ import '@dotenvx/dotenvx/config';
 
 import { randomUUID } from 'node:crypto';
 import { eq, inArray } from 'drizzle-orm';
-import type {
-  NextFunction,
-  Request as ExpressRequest,
-  RequestHandler,
-  Response,
-} from 'express';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -16,9 +10,10 @@ import { AppModule } from '../../src/app.module.js';
 import { metadataVersions, outboxEvents, videos } from '../../src/db/schema.js';
 import type { DrizzleDb } from '../../src/db/types.js';
 import { MinioService } from '../../src/infrastructure/minio/minio.service.js';
+import { iniciarM3AuthDePrueba } from './helpers/m3-auth.js';
 
-const OWNER_A = 'issue-41-cuenta-a';
-const OWNER_B = 'issue-41-cuenta-b';
+const OWNER_A = '11111111-1111-4111-8111-111111111111';
+const OWNER_B = '22222222-2222-4222-8222-222222222222';
 const TOKEN_A = 'Bearer gateway-cuenta-a';
 const TOKEN_B = 'Bearer gateway-cuenta-b';
 const PNG_1X1 = Buffer.from(
@@ -29,6 +24,7 @@ const PNG_1X1 = Buffer.from(
 describe('Issue #41 · autorización por propietario (E2E PostgreSQL)', () => {
   let app: INestApplication;
   let db: DrizzleDb;
+  let m3Auth: Awaited<ReturnType<typeof iniciarM3AuthDePrueba>> | undefined;
   const idsVideos: string[] = [];
   const idsEventos: string[] = [];
   const storage = {
@@ -55,6 +51,7 @@ describe('Issue #41 · autorización por propietario (E2E PostgreSQL)', () => {
     visibility: 'public' | 'private' | 'unlisted',
     title: string,
     createdAt: Date = new Date(),
+    checksumSha256?: string,
   ) {
     const id = randomUUID();
     const [video] = await db
@@ -68,6 +65,7 @@ describe('Issue #41 · autorización por propietario (E2E PostgreSQL)', () => {
         size_bytes: 1024,
         owner_id: ownerId,
         created_at: createdAt,
+        ...(checksumSha256 ? { checksum_sha256: checksumSha256 } : {}),
       })
       .returning();
     await db.insert(metadataVersions).values({
@@ -81,6 +79,10 @@ describe('Issue #41 · autorización por propietario (E2E PostgreSQL)', () => {
   }
 
   beforeAll(async () => {
+    m3Auth = await iniciarM3AuthDePrueba({
+      'gateway-cuenta-a': OWNER_A,
+      'gateway-cuenta-b': OWNER_B,
+    });
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     })
@@ -89,21 +91,6 @@ describe('Issue #41 · autorización por propietario (E2E PostgreSQL)', () => {
       .compile();
 
     app = moduleRef.createNestApplication();
-    // Adaptador de identidad de confianza de la suite: representa el contexto
-    // request.user que M4 instala tras validar la sesión del Gateway.
-    app.use(((
-      request: ExpressRequest,
-      _response: Response,
-      next: NextFunction,
-    ) => {
-      const token = request.headers.authorization;
-      const sub =
-        token === TOKEN_A ? OWNER_A : token === TOKEN_B ? OWNER_B : null;
-      if (sub) {
-        (request as ExpressRequest & { user?: { sub: string } }).user = { sub };
-      }
-      next();
-    }) as RequestHandler);
     await app.init();
 
     db = app.get<DrizzleDb>('DATABASE_CONNECTION');
@@ -117,6 +104,7 @@ describe('Issue #41 · autorización por propietario (E2E PostgreSQL)', () => {
       await db.delete(outboxEvents).where(inArray(outboxEvents.id, idsEventos));
     }
     await app?.close();
+    await m3Auth?.cerrar();
   });
 
   it('rechaza identidad ausente y deja pasar solo el sub instalado por el Gateway', async () => {
@@ -334,5 +322,30 @@ describe('Issue #41 · autorización por propietario (E2E PostgreSQL)', () => {
         .post(`/api/content/upload/${sessionId}/complete`)
         .send({ parts: [{ PartNumber: 1, ETag: '"etag"' }] }),
     ).expect(404);
+  });
+
+  it('no revela a B el ID privado que ya tiene el checksum duplicado', async () => {
+    const checksum = 'c'.repeat(64);
+    await crearVideo(
+      OWNER_A,
+      'private',
+      'Video con checksum privado',
+      new Date(),
+      checksum,
+    );
+    storage.createMultipartUpload.mockClear();
+
+    const respuesta = await comoB(request(servidor()).post('/api/content/init'))
+      .send({
+        filename: 'duplicado.mp4',
+        mimeType: 'video/mp4',
+        sizeBytes: 1024,
+        checksum,
+      })
+      .expect(409);
+
+    expect(respuesta.body).toMatchObject({ error: 'DUPLICATE_CONTENT' });
+    expect(respuesta.body).not.toHaveProperty('existingContentId');
+    expect(storage.createMultipartUpload).not.toHaveBeenCalled();
   });
 });

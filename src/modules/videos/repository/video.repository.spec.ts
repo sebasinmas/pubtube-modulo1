@@ -59,7 +59,9 @@ describe('VideoRepository.marcarComoSubido', () => {
     fake.returning.mockRejectedValueOnce(
       violacionDeUnicidad('videos_checksum_sha256_unique'),
     );
-    fake.limit.mockResolvedValueOnce([{ id: EXISTENTE_ID }]);
+    fake.limit.mockResolvedValueOnce([
+      { id: EXISTENTE_ID, owner_id: OWNER_ID },
+    ]);
 
     const error: unknown = await repository
       .marcarComoSubido(SESSION_ID, OWNER_ID, CHECKSUM)
@@ -68,6 +70,7 @@ describe('VideoRepository.marcarComoSubido', () => {
     expect(error).toBeInstanceOf(ChecksumDuplicadoError);
     expect(error).toMatchObject({
       existingContentId: EXISTENTE_ID,
+      existingOwnerId: OWNER_ID,
       checksum: CHECKSUM,
     });
   });

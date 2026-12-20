@@ -20,6 +20,7 @@ export class ChecksumDuplicadoError extends Error {
   constructor(
     public readonly checksum: string,
     public readonly existingContentId: string,
+    public readonly existingOwnerId: string | null = null,
   ) {
     super(`Ya existe contenido con el checksum ${checksum}`);
     this.name = 'ChecksumDuplicadoError';

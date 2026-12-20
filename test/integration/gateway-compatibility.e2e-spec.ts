@@ -16,6 +16,7 @@ import { videos } from '../../src/db/schema.js';
 import type { DrizzleDb } from '../../src/db/types.js';
 import type { SessionValidator } from '../../src/infrastructure/auth/session-validator.interface.js';
 import { MinioService } from '../../src/infrastructure/minio/minio.service.js';
+import { iniciarM3AuthDePrueba } from './helpers/m3-auth.js';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -28,26 +29,30 @@ const PNG_1X1 = Buffer.from(
 
 const GATEWAY_JWT_EJEMPLO =
   'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyLTEiLCJyb2xlIjoidXNlciJ9.firma';
+const GATEWAY_OWNER_ID = '77777777-7777-4777-8777-777777777777';
 
 describe('Compatibilidad M1 ↔ Gateway M4 / M3 / PubTube-ui (Fase 7)', () => {
   let app: INestApplication;
   let db: DrizzleDb;
   let minioService: MinioService;
+  let m3Auth: Awaited<ReturnType<typeof iniciarM3AuthDePrueba>> | undefined;
   const videosCreados: string[] = [];
   const objetosCreados: Array<{ bucket: string; key: string }> = [];
 
   const server = () => app.getHttpServer() as Parameters<typeof request>[0];
 
   beforeAll(async () => {
+    m3Auth = await iniciarM3AuthDePrueba({
+      [GATEWAY_OWNER_ID]: GATEWAY_OWNER_ID,
+      [GATEWAY_JWT_EJEMPLO.slice('Bearer '.length)]: GATEWAY_OWNER_ID,
+    });
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
 
     app = moduleRef.createNestApplication();
     app.use(((request: Request, _response: Response, next: NextFunction) => {
-      (request as Request & { user?: { sub: string } }).user = {
-        sub: 'user-1',
-      };
+      request.headers.authorization ??= `Bearer ${GATEWAY_OWNER_ID}`;
       next();
     }) as RequestHandler);
     app.enableCors({
@@ -74,6 +79,7 @@ describe('Compatibilidad M1 ↔ Gateway M4 / M3 / PubTube-ui (Fase 7)', () => {
       await db.delete(videos).where(inArray(videos.id, videosCreados));
     }
     await app?.close();
+    await m3Auth?.cerrar();
   });
 
   async function subirYMarcarListo(titulo: string): Promise<string> {

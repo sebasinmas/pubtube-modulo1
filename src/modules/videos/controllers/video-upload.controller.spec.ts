@@ -361,6 +361,30 @@ describe('VideoUploadController', () => {
         expect(repository.crearBorrador).not.toHaveBeenCalled();
       });
 
+      it('no revela el ID de un duplicado que pertenece a otra cuenta', async () => {
+        repository.buscarPorChecksum.mockResolvedValueOnce(
+          videoRow({
+            id: OTHER_CONTENT_ID,
+            owner_id: 'otro-propietario',
+            checksum_sha256: CHECKSUM_CALCULADO,
+          }),
+        );
+
+        const body = await cuerpoDelError(
+          controller.initUpload(
+            validInitPayload({ checksum: CHECKSUM_CALCULADO }),
+            '',
+          ),
+        );
+
+        expect(body).toMatchObject({
+          statusCode: 409,
+          error: 'DUPLICATE_CONTENT',
+        });
+        expect(body).not.toHaveProperty('existingContentId');
+        expect(minio.createMultipartUpload).not.toHaveBeenCalled();
+      });
+
       it.each([
         ['no hexadecimal', 'z'.repeat(64)],
         ['63 caracteres', 'a'.repeat(63)],
@@ -753,7 +777,11 @@ describe('VideoUploadController', () => {
     describe('duplicado concurrente (índice único, US-A5)', () => {
       it('traduce ChecksumDuplicadoError a 409 con el contenido previo, limpia y no publica', async () => {
         repository.marcarComoSubido.mockRejectedValueOnce(
-          new ChecksumDuplicadoError(CHECKSUM_CALCULADO, OTHER_CONTENT_ID),
+          new ChecksumDuplicadoError(
+            CHECKSUM_CALCULADO,
+            OTHER_CONTENT_ID,
+            OWNER_ID,
+          ),
         );
 
         const error = controller.completeUpload(SESSION_ID, body, '');
@@ -769,6 +797,27 @@ describe('VideoUploadController', () => {
         );
         expect(repository.eliminar).toHaveBeenCalledWith(SESSION_ID);
         expect(broker.publish).not.toHaveBeenCalled();
+      });
+
+      it('no revela el ID del duplicado concurrente de otra cuenta', async () => {
+        repository.marcarComoSubido.mockRejectedValueOnce(
+          new ChecksumDuplicadoError(
+            CHECKSUM_CALCULADO,
+            OTHER_CONTENT_ID,
+            'otro-propietario',
+          ),
+        );
+
+        const error = controller.completeUpload(SESSION_ID, body, '');
+        await expect(error).rejects.toThrow(ConflictException);
+        expect(await cuerpoDelError(error)).not.toHaveProperty(
+          'existingContentId',
+        );
+        expect(minio.eliminarObjeto).toHaveBeenCalledWith(
+          BUCKET,
+          `${SESSION_ID}/tutorial.mp4`,
+        );
+        expect(repository.eliminar).toHaveBeenCalledWith(SESSION_ID);
       });
 
       it('propaga otros errores de BD sin borrar la carga', async () => {

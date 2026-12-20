@@ -1,6 +1,7 @@
 export interface RequestConIdentidadAutenticada {
-  /** Contexto instalado por el adaptador de autenticación de confianza. */
+  /** Identidad local instalada únicamente tras validarla contra M3. */
   user?: { sub?: unknown };
+  headers?: Record<string, string | string[] | undefined>;
 }
 
 export interface IdentidadAutenticada {
@@ -8,9 +9,9 @@ export interface IdentidadAutenticada {
 }
 
 export interface SessionValidator {
-  // La capa de M4 verifica la sesión e instala request.user antes de llegar a M1.
+  /** Resuelve la identidad del Bearer consultando GET /api/auth/me en M3. */
   validar(request?: RequestConIdentidadAutenticada): Promise<true>;
-  /** Obtiene el sub ya verificado por la capa de autenticación externa. */
+  /** Devuelve la identidad de M3, cacheada durante la petición actual. */
   obtenerIdentidad(
     request?: RequestConIdentidadAutenticada,
   ): Promise<IdentidadAutenticada>;

@@ -20,6 +20,7 @@ import {
   type Escucha,
 } from './helpers/eventos.js';
 import * as schema from '../../src/db/schema.js';
+import { iniciarM3AuthDePrueba } from './helpers/m3-auth.js';
 
 /**
  * US-A2 · Edición de metadatos — pruebas de integración E2E.
@@ -78,7 +79,7 @@ const METADATA_V2: MetadataPayload = {
   tags: ['nestjs', 'backend', 'typescript'],
   visibility: 'public',
 };
-const OWNER_ID = 'integration-owner-anonimo-01';
+const OWNER_ID = '55555555-5555-4555-8555-555555555555';
 
 /**
  * Valores por defecto idénticos a los de `docker-compose.test.yml`. Solo se
@@ -133,6 +134,7 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
   let pool: Pool;
   let db: NodePgDatabase<typeof schema>;
   let escucha: Escucha;
+  let m3Auth: Awaited<ReturnType<typeof iniciarM3AuthDePrueba>> | undefined;
 
   const videosCreados: string[] = [];
 
@@ -197,6 +199,7 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
 
   beforeAll(async () => {
     aplicarDefaultsDeEntornoDePrueba();
+    m3Auth = await iniciarM3AuthDePrueba({ [OWNER_ID]: OWNER_ID });
 
     pool = new Pool({ connectionString: construirDatabaseUrl() });
     await esperarBaseDeDatos(pool);
@@ -214,9 +217,7 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
 
     app = moduleRef.createNestApplication();
     app.use(((request: Request, _response: Response, next: NextFunction) => {
-      (request as Request & { user?: { sub: string } }).user = {
-        sub: OWNER_ID,
-      };
+      request.headers.authorization ??= `Bearer ${OWNER_ID}`;
       next();
     }) as RequestHandler);
     app.useGlobalPipes(
@@ -241,6 +242,7 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
     await escucha?.cerrar();
     await dbApp?.$client?.end();
     await pool?.end();
+    await m3Auth?.cerrar();
   });
 
   // ═════════════════════════════════════════════════════════════

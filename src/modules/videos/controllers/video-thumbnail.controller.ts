@@ -18,11 +18,13 @@ import {
   ApiBody,
   ApiConflictResponse,
   ApiConsumes,
+  ApiForbiddenResponse,
   ApiHeader,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
   ApiPayloadTooLargeResponse,
+  ApiServiceUnavailableResponse,
   ApiTags,
   ApiUnauthorizedResponse,
   ApiUnsupportedMediaTypeResponse,
@@ -89,6 +91,12 @@ export class VideoThumbnailController {
   @ApiNotFoundResponse({ description: 'El video no existe' })
   @ApiUnauthorizedResponse({
     description: 'La sesión no tiene identidad válida',
+  })
+  @ApiForbiddenResponse({
+    description: 'M3 confirmó que el Bearer no corresponde a un usuario',
+  })
+  @ApiServiceUnavailableResponse({
+    description: 'M3 no está disponible o devolvió una respuesta inválida',
   })
   @ApiConflictResponse({
     description: 'El video ya está publicado: su miniatura no se puede cambiar',

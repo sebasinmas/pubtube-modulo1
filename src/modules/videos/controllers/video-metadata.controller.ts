@@ -18,11 +18,13 @@ import {
 import {
   ApiBadRequestResponse,
   ApiConflictResponse,
+  ApiForbiddenResponse,
   ApiHeader,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
   ApiParam,
+  ApiServiceUnavailableResponse,
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
@@ -85,6 +87,12 @@ export class VideoMetadataController {
   @ApiUnauthorizedResponse({
     description: 'La sesión no tiene identidad válida',
   })
+  @ApiForbiddenResponse({
+    description: 'M3 confirmó que el Bearer no corresponde a un usuario',
+  })
+  @ApiServiceUnavailableResponse({
+    description: 'M3 no está disponible o devolvió una respuesta inválida',
+  })
   async consultarCatalogo(
     @Query(new ValidationPipe({ transform: true, whitelist: true }))
     query: GetContentQueryDto,
@@ -115,6 +123,12 @@ export class VideoMetadataController {
   })
   @ApiUnauthorizedResponse({
     description: 'La sesión no tiene identidad válida',
+  })
+  @ApiForbiddenResponse({
+    description: 'M3 confirmó que el Bearer no corresponde a un usuario',
+  })
+  @ApiServiceUnavailableResponse({
+    description: 'M3 no está disponible o devolvió una respuesta inválida',
   })
   async marcarComoListo(
     @Param('contentId', new ParseUUIDPipe()) contentId: string,
@@ -150,6 +164,12 @@ export class VideoMetadataController {
   @ApiNotFoundResponse({ description: 'El video no existe o no es accesible' })
   @ApiUnauthorizedResponse({
     description: 'La sesión no tiene identidad válida',
+  })
+  @ApiForbiddenResponse({
+    description: 'M3 confirmó que el Bearer no corresponde a un usuario',
+  })
+  @ApiServiceUnavailableResponse({
+    description: 'M3 no está disponible o devolvió una respuesta inválida',
   })
   async actualizarMetadata(
     @Param('contentId', new ParseUUIDPipe()) contentId: string,
@@ -190,6 +210,12 @@ export class VideoMetadataController {
   })
   @ApiUnauthorizedResponse({
     description: 'La sesión no tiene identidad válida',
+  })
+  @ApiForbiddenResponse({
+    description: 'M3 confirmó que el Bearer no corresponde a un usuario',
+  })
+  @ApiServiceUnavailableResponse({
+    description: 'M3 no está disponible o devolvió una respuesta inválida',
   })
   async obtenerMetadata(
     @Param('contentId', new ParseUUIDPipe()) contentId: string,
@@ -233,6 +259,12 @@ export class VideoMetadataController {
   @ApiUnauthorizedResponse({
     description: 'La sesión no tiene identidad válida',
   })
+  @ApiForbiddenResponse({
+    description: 'M3 confirmó que el Bearer no corresponde a un usuario',
+  })
+  @ApiServiceUnavailableResponse({
+    description: 'M3 no está disponible o devolvió una respuesta inválida',
+  })
   async obtenerHistorial(
     @Param('contentId', new ParseUUIDPipe()) contentId: string,
     @Headers('x-correlation-id') correlationId?: string,
@@ -267,6 +299,12 @@ export class VideoMetadataController {
   @ApiNotFoundResponse({ description: 'El video no existe o no es accesible' })
   @ApiUnauthorizedResponse({
     description: 'La sesión no tiene identidad válida',
+  })
+  @ApiForbiddenResponse({
+    description: 'M3 confirmó que el Bearer no corresponde a un usuario',
+  })
+  @ApiServiceUnavailableResponse({
+    description: 'M3 no está disponible o devolvió una respuesta inválida',
   })
   async obtenerMetadatosConHistorial(
     @Param('contentId', new ParseUUIDPipe()) contentId: string,
@@ -310,6 +348,12 @@ export class VideoMetadataController {
   })
   @ApiUnauthorizedResponse({
     description: 'La sesión no tiene identidad válida',
+  })
+  @ApiForbiddenResponse({
+    description: 'M3 confirmó que el Bearer no corresponde a un usuario',
+  })
+  @ApiServiceUnavailableResponse({
+    description: 'M3 no está disponible o devolvió una respuesta inválida',
   })
   async obtenerVersion(
     @Param('contentId', new ParseUUIDPipe()) contentId: string,

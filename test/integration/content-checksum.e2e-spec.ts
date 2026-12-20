@@ -18,6 +18,7 @@ import { videos, outboxEvents } from '../../src/db/schema.js';
 import { eventosDelOutbox } from './helpers/eventos.js';
 import type { DrizzleDb } from '../../src/db/types.js';
 import { MinioService } from '../../src/infrastructure/minio/minio.service.js';
+import { iniciarM3AuthDePrueba } from './helpers/m3-auth.js';
 
 /*
   Integración real de US-A5 (idempotencia por checksum + integridad) contra
@@ -39,24 +40,24 @@ const validarVideoUploaded = new Ajv({ allErrors: true }).compile(
 );
 
 describe('US-A5 — checksum e integridad de carga', () => {
-  const OWNER_ID = 'integration-owner-anonimo-01';
+  const OWNER_ID = '11111111-1111-4111-8111-111111111111';
   let app: INestApplication;
   let db: DrizzleDb;
   let minio: MinioService;
+  let m3Auth: Awaited<ReturnType<typeof iniciarM3AuthDePrueba>> | undefined;
   /** Eventos m1.video.uploaded registrados durante el test en curso. */
   const eventosRegistrados = () =>
     eventosDelOutbox(db, { type: 'm1.video.uploaded' });
 
   beforeAll(async () => {
+    m3Auth = await iniciarM3AuthDePrueba({ [OWNER_ID]: OWNER_ID });
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
 
     app = moduleRef.createNestApplication();
     app.use(((request: Request, _response: Response, next: NextFunction) => {
-      (request as Request & { user?: { sub: string } }).user = {
-        sub: OWNER_ID,
-      };
+      request.headers.authorization ??= `Bearer ${OWNER_ID}`;
       next();
     }) as RequestHandler);
     await app.init();
@@ -67,6 +68,7 @@ describe('US-A5 — checksum e integridad de carga', () => {
 
   afterAll(async () => {
     await app?.close();
+    await m3Auth?.cerrar();
   });
 
   beforeEach(async () => {

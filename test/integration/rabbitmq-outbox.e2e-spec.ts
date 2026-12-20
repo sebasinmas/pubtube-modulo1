@@ -24,6 +24,7 @@ import {
   eventosDelOutbox,
   type Escucha,
 } from './helpers/eventos.js';
+import { iniciarM3AuthDePrueba } from './helpers/m3-auth.js';
 
 class ProxyTcp {
   private servidor?: Server;
@@ -60,11 +61,12 @@ class ProxyTcp {
 }
 
 describe('Outbox y RabbitMQ: caída del broker y atomicidad', () => {
-  const OWNER_ID = 'integration-outbox-owner';
+  const OWNER_ID = '66666666-6666-4666-8666-666666666666';
   let app: INestApplication;
   let db: DrizzleDb;
   let proxy: ProxyTcp;
   let escucha: Escucha | undefined;
+  let m3Auth: Awaited<ReturnType<typeof iniciarM3AuthDePrueba>> | undefined;
   const videosCreados: string[] = [];
 
   const publisher = () => app.get(RabbitmqPublisher, { strict: false });
@@ -104,6 +106,7 @@ describe('Outbox y RabbitMQ: caída del broker y atomicidad', () => {
     );
 
   beforeAll(async () => {
+    m3Auth = await iniciarM3AuthDePrueba({ [OWNER_ID]: OWNER_ID });
     const config = construirRabbitmqConfig(new ConfigService());
     proxy = new ProxyTcp(
       process.env.RABBITMQ_HOST!,
@@ -122,9 +125,7 @@ describe('Outbox y RabbitMQ: caída del broker y atomicidad', () => {
       .compile();
     app = moduleRef.createNestApplication();
     app.use(((request: Request, _response: Response, next: NextFunction) => {
-      (request as Request & { user?: { sub: string } }).user = {
-        sub: OWNER_ID,
-      };
+      request.headers.authorization ??= `Bearer ${OWNER_ID}`;
       next();
     }) as RequestHandler);
     await app.init();
@@ -140,6 +141,7 @@ describe('Outbox y RabbitMQ: caída del broker y atomicidad', () => {
     }
     await app?.close();
     await proxy?.cortar();
+    await m3Auth?.cerrar();
   });
 
   it('arranca sin broker, acepta la petición y deja el evento pendiente', async () => {
