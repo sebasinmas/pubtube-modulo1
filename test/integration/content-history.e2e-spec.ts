@@ -8,6 +8,7 @@ import { asc, eq, inArray } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { Pool } from 'pg';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import request from 'supertest';
 import {
   afterAll,
@@ -41,6 +42,7 @@ const ESTADOS_EDITORIALES: VideoStatusValue[] = [
   'programado',
   'publicado',
 ];
+const OWNER_ID = 'integration-history-owner';
 
 type Visibilidad = 'public' | 'private' | 'unlisted';
 
@@ -151,7 +153,7 @@ describe('US-A2.5 · Consulta de Historial y Estado Actual (E2E con PostgreSQL r
         object_key: `e2e-history/${sufijo}.mp4`,
         minio_upload_id: `upload-${sufijo}`,
         size_bytes: 2_097_152,
-        owner_id: 'integration-history-owner',
+        owner_id: OWNER_ID,
         ...(status === 'programado'
           ? { scheduled_at: new Date(Date.now() + 3_600_000) }
           : {}),
@@ -207,6 +209,12 @@ describe('US-A2.5 · Consulta de Historial y Estado Actual (E2E con PostgreSQL r
     }).compile();
 
     app = moduleRef.createNestApplication();
+    app.use(((request: Request, _response: Response, next: NextFunction) => {
+      (request as Request & { user?: { sub: string } }).user = {
+        sub: OWNER_ID,
+      };
+      next();
+    }) as RequestHandler);
     app.useGlobalPipes(
       new ValidationPipe({ transform: true, whitelist: true }),
     );
@@ -380,10 +388,6 @@ describe('US-A2.5 · Consulta de Historial y Estado Actual (E2E con PostgreSQL r
           error: 'Bad Request',
         });
       },
-    );
-
-    it.todo(
-      'devuelve 404 CONTENT_NOT_FOUND cuando el contentId pertenece a otro creador autenticado (pendiente de Módulo 4)',
     );
   });
 

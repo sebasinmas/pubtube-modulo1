@@ -10,6 +10,7 @@ import { asc, eq, inArray } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { Pool } from 'pg';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AppModule } from '../../src/app.module.js';
@@ -212,6 +213,12 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
     }).compile();
 
     app = moduleRef.createNestApplication();
+    app.use(((request: Request, _response: Response, next: NextFunction) => {
+      (request as Request & { user?: { sub: string } }).user = {
+        sub: OWNER_ID,
+      };
+      next();
+    }) as RequestHandler);
     app.useGlobalPipes(
       new ValidationPipe({ transform: true, whitelist: true }),
     );
@@ -591,8 +598,8 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
 
       const respuesta = await putMetadata(video.id, METADATA_V1);
 
-      expect(respuesta.status).toBe(401);
-      expect(respuesta.body).toMatchObject({ error: 'UNAUTHORIZED' });
+      expect(respuesta.status).toBe(404);
+      expect(respuesta.body).toMatchObject({ error: 'CONTENT_NOT_FOUND' });
       await afirmarSinEfectosSecundarios(video.id);
     });
   });

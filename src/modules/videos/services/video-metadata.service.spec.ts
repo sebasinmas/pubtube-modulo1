@@ -7,7 +7,7 @@ import {
   vi,
   type Mock,
 } from 'vitest';
-import { NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { NotFoundException } from '@nestjs/common';
 import { desc } from 'drizzle-orm';
 import { metadataVersions } from '../../../db/schema.js';
 import type { DrizzleDb } from '../../../db/types.js';
@@ -30,6 +30,7 @@ interface MockDbChain {
   select: Mock<() => MockDbChain>;
   from: Mock<() => MockDbChain>;
   leftJoin: Mock<() => MockDbChain>;
+  innerJoin: Mock<() => MockDbChain>;
   where: Mock<() => MockDbChain>;
   for: Mock<() => MockDbChain>;
   orderBy: Mock<() => Promise<unknown[]> & MockDbChain>;
@@ -52,6 +53,7 @@ function createMockDb(options: MockDbOptions = {}): MockDbChain {
     select: vi.fn(() => chain),
     from: vi.fn(() => chain),
     leftJoin: vi.fn(() => chain),
+    innerJoin: vi.fn(() => chain),
     where: vi.fn(() => chain),
     for: vi.fn(() => chain),
     orderBy: vi.fn(() => {
@@ -143,7 +145,12 @@ describe('VideoMetadataService.actualizarMetadatos', () => {
       visibility: VideoVisibility.PUBLIC,
     };
 
-    const result = await service.actualizarMetadatos('abc', dto, 'corr-1');
+    const result = await service.actualizarMetadatos(
+      'abc',
+      OWNER_ID,
+      dto,
+      'corr-1',
+    );
 
     expect(result.status).toBe(200);
     expect(result.contentId).toBe('abc');
@@ -185,7 +192,7 @@ describe('VideoMetadataService.actualizarMetadatos', () => {
       mockBroker as unknown as MessageBrokerService,
     );
 
-    const result = await service.actualizarMetadatos('abc', {
+    const result = await service.actualizarMetadatos('abc', OWNER_ID, {
       title: 'Mi video',
       visibility: VideoVisibility.PRIVATE,
     });
@@ -216,11 +223,11 @@ describe('VideoMetadataService.actualizarMetadatos', () => {
     );
 
     await expect(
-      service.actualizarMetadatos('abc', {
+      service.actualizarMetadatos('abc', OWNER_ID, {
         title: 'Mi video',
         visibility: VideoVisibility.PUBLIC,
       }),
-    ).rejects.toThrow(UnauthorizedException);
+    ).rejects.toThrow(NotFoundException);
 
     expect(mockDb.insert).not.toHaveBeenCalled();
     expect(mockBroker.publish).not.toHaveBeenCalled();
@@ -234,7 +241,7 @@ describe('VideoMetadataService.actualizarMetadatos', () => {
     );
 
     await expect(
-      service.actualizarMetadatos('no-existe', {
+      service.actualizarMetadatos('no-existe', OWNER_ID, {
         title: 'Mi video',
         visibility: VideoVisibility.PUBLIC,
       }),
@@ -248,7 +255,7 @@ describe('VideoMetadataService.obtenerMetadatos', () => {
   it('devuelve la última versión de metadatos', async () => {
     const fila = filaBase({ version: 3, tags: ['a'], visibility: 'private' });
     const mockDb = createMockDb({
-      selects: [[{ id: 'abc' }], [fila]],
+      selects: [[{ id: 'abc', ownerId: OWNER_ID }], [fila]],
     });
     const mockBroker = createMockBroker();
     const service = new VideoMetadataService(
@@ -256,7 +263,7 @@ describe('VideoMetadataService.obtenerMetadatos', () => {
       mockBroker as unknown as MessageBrokerService,
     );
 
-    const result = await service.obtenerMetadatos('abc');
+    const result = await service.obtenerMetadatos('abc', OWNER_ID);
 
     expect(result.contentId).toBe('abc');
     expect(result.metadata).toEqual({
@@ -271,14 +278,16 @@ describe('VideoMetadataService.obtenerMetadatos', () => {
   });
 
   it('devuelve metadata null si el video no tiene metadatos', async () => {
-    const mockDb = createMockDb({ selects: [[{ id: 'abc' }], []] });
+    const mockDb = createMockDb({
+      selects: [[{ id: 'abc', ownerId: OWNER_ID }], []],
+    });
     const mockBroker = createMockBroker();
     const service = new VideoMetadataService(
       mockDb as unknown as DrizzleDb,
       mockBroker as unknown as MessageBrokerService,
     );
 
-    const result = await service.obtenerMetadatos('abc');
+    const result = await service.obtenerMetadatos('abc', OWNER_ID);
 
     expect(result.metadata).toBeNull();
   });
@@ -291,9 +300,9 @@ describe('VideoMetadataService.obtenerMetadatos', () => {
       mockBroker as unknown as MessageBrokerService,
     );
 
-    await expect(service.obtenerMetadatos('no-existe')).rejects.toThrow(
-      NotFoundException,
-    );
+    await expect(
+      service.obtenerMetadatos('no-existe', OWNER_ID),
+    ).rejects.toThrow(NotFoundException);
   });
 });
 
@@ -302,14 +311,16 @@ describe('VideoMetadataService.obtenerMetadatosConHistorial', () => {
     const v3 = filaBase({ id: 'mv-3', version: 3, title: 'Tercera' });
     const v2 = filaBase({ id: 'mv-2', version: 2, title: 'Segunda' });
     const v1 = filaBase({ id: 'mv-1', version: 1, title: 'Primera' });
-    const mockDb = createMockDb({ selects: [[{ id: 'abc' }], [v3, v2, v1]] });
+    const mockDb = createMockDb({
+      selects: [[{ metadata: v3 }, { metadata: v2 }, { metadata: v1 }]],
+    });
     const mockBroker = createMockBroker();
     const service = new VideoMetadataService(
       mockDb as unknown as DrizzleDb,
       mockBroker as unknown as MessageBrokerService,
     );
 
-    const result = await service.obtenerMetadatosConHistorial('abc');
+    const result = await service.obtenerMetadatosConHistorial('abc', OWNER_ID);
 
     expect(result.contentId).toBe('abc');
     expect(result.metadata?.id).toBe('mv-3');
@@ -319,14 +330,14 @@ describe('VideoMetadataService.obtenerMetadatosConHistorial', () => {
   });
 
   it('devuelve metadata null e historial vacío si el video no tiene metadatos', async () => {
-    const mockDb = createMockDb({ selects: [[{ id: 'abc' }], []] });
+    const mockDb = createMockDb({ selects: [[{ metadata: null }]] });
     const mockBroker = createMockBroker();
     const service = new VideoMetadataService(
       mockDb as unknown as DrizzleDb,
       mockBroker as unknown as MessageBrokerService,
     );
 
-    const result = await service.obtenerMetadatosConHistorial('abc');
+    const result = await service.obtenerMetadatosConHistorial('abc', OWNER_ID);
 
     expect(result.metadata).toBeNull();
     expect(result.historial).toEqual([]);
@@ -341,7 +352,7 @@ describe('VideoMetadataService.obtenerMetadatosConHistorial', () => {
     );
 
     await expect(
-      service.obtenerMetadatosConHistorial('no-existe'),
+      service.obtenerMetadatosConHistorial('no-existe', OWNER_ID),
     ).rejects.toThrow(NotFoundException);
   });
 });
@@ -349,14 +360,14 @@ describe('VideoMetadataService.obtenerMetadatosConHistorial', () => {
 describe('VideoMetadataService.obtenerVersion', () => {
   it('devuelve la versión puntual solicitada', async () => {
     const fila = filaBase({ version: 3 });
-    const mockDb = createMockDb({ selects: [[fila]] });
+    const mockDb = createMockDb({ selects: [[{ metadata: fila }]] });
     const mockBroker = createMockBroker();
     const service = new VideoMetadataService(
       mockDb as unknown as DrizzleDb,
       mockBroker as unknown as MessageBrokerService,
     );
 
-    const result = await service.obtenerVersion('abc', 3);
+    const result = await service.obtenerVersion('abc', OWNER_ID, 3);
 
     expect(result.metadata.version).toBe(3);
   });
@@ -369,7 +380,7 @@ describe('VideoMetadataService.obtenerVersion', () => {
       mockBroker as unknown as MessageBrokerService,
     );
 
-    await expect(service.obtenerVersion('abc', 99)).rejects.toThrow(
+    await expect(service.obtenerVersion('abc', OWNER_ID, 99)).rejects.toThrow(
       NotFoundException,
     );
   });
@@ -435,7 +446,10 @@ describe('VideoMetadataService.obtenerHistorialConEstado (US-A2.5)', () => {
       mockBroker as never,
     );
 
-    const resultado = await service.obtenerHistorialConEstado(CONTENT_ID);
+    const resultado = await service.obtenerHistorialConEstado(
+      CONTENT_ID,
+      OWNER_ID,
+    );
 
     expect(mockDb.select).toHaveBeenCalledTimes(1);
     expect(mockDb.leftJoin).toHaveBeenCalledTimes(1);
@@ -470,7 +484,10 @@ describe('VideoMetadataService.obtenerHistorialConEstado (US-A2.5)', () => {
       mockBroker as never,
     );
 
-    const resultado = await service.obtenerHistorialConEstado(CONTENT_ID);
+    const resultado = await service.obtenerHistorialConEstado(
+      CONTENT_ID,
+      OWNER_ID,
+    );
 
     expect(resultado).toMatchObject({
       contentId: CONTENT_ID,
@@ -495,7 +512,10 @@ describe('VideoMetadataService.obtenerHistorialConEstado (US-A2.5)', () => {
         mockBroker as never,
       );
 
-      const resultado = await service.obtenerHistorialConEstado(CONTENT_ID);
+      const resultado = await service.obtenerHistorialConEstado(
+        CONTENT_ID,
+        OWNER_ID,
+      );
 
       expect(resultado.status).toBe(estado);
     },
@@ -511,7 +531,7 @@ describe('VideoMetadataService.obtenerHistorialConEstado (US-A2.5)', () => {
 
     let errorCapturado: unknown;
     try {
-      await service.obtenerHistorialConEstado(CONTENT_ID);
+      await service.obtenerHistorialConEstado(CONTENT_ID, OWNER_ID);
     } catch (error) {
       errorCapturado = error;
     }
@@ -525,8 +545,4 @@ describe('VideoMetadataService.obtenerHistorialConEstado (US-A2.5)', () => {
     });
     expect(mockBroker.publish).not.toHaveBeenCalled();
   });
-
-  it.todo(
-    'lanza 404 CONTENT_NOT_FOUND si el video no pertenece al creador autenticado (pendiente de identidad de creador desde Módulo 4)',
-  );
 });

@@ -59,6 +59,18 @@ export class VideoRepository {
     return row ?? null;
   }
 
+  async buscarPorIdYPropietario(
+    id: string,
+    ownerId: string,
+  ): Promise<VideoRow | null> {
+    const [row] = await this.db
+      .select()
+      .from(videos)
+      .where(and(eq(videos.id, id), eq(videos.owner_id, ownerId)))
+      .limit(1);
+    return row ?? null;
+  }
+
   async buscarPorChecksum(checksumSha256: string): Promise<VideoRow | null> {
     const [row] = await this.db
       .select()
@@ -75,6 +87,7 @@ export class VideoRepository {
   */
   async marcarComoSubido(
     id: string,
+    ownerId: string,
     checksumSha256: string,
     alActualizar?: EnMismaTransaccion,
   ): Promise<VideoRow | null> {
@@ -83,7 +96,7 @@ export class VideoRepository {
         const [row] = await tx
           .update(videos)
           .set({ status: 'borrador', checksum_sha256: checksumSha256 })
-          .where(eq(videos.id, id))
+          .where(and(eq(videos.id, id), eq(videos.owner_id, ownerId)))
           .returning();
         if (row) await alActualizar?.(row, tx);
         return row ?? null;
@@ -104,12 +117,13 @@ export class VideoRepository {
 
   async actualizarMiniatura(
     id: string,
+    ownerId: string,
     thumbnailUrl: string | null,
   ): Promise<VideoRow | null> {
     const [row] = await this.db
       .update(videos)
       .set({ thumbnail_url: thumbnailUrl })
-      .where(eq(videos.id, id))
+      .where(and(eq(videos.id, id), eq(videos.owner_id, ownerId)))
       .returning();
     return row ?? null;
   }

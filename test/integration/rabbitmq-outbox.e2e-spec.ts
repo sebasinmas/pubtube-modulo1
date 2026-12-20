@@ -6,6 +6,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { createServer, connect, type Server, type Socket } from 'node:net';
 import type { INestApplication } from '@nestjs/common';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
@@ -59,6 +60,7 @@ class ProxyTcp {
 }
 
 describe('Outbox y RabbitMQ: caída del broker y atomicidad', () => {
+  const OWNER_ID = 'integration-outbox-owner';
   let app: INestApplication;
   let db: DrizzleDb;
   let proxy: ProxyTcp;
@@ -75,7 +77,7 @@ describe('Outbox y RabbitMQ: caída del broker y atomicidad', () => {
       object_key: `e2e/${id}.mp4`,
       minio_upload_id: `upload-${id}`,
       size_bytes: 1024,
-      owner_id: 'integration-outbox-owner',
+      owner_id: OWNER_ID,
     });
     videosCreados.push(id);
     return id;
@@ -119,6 +121,12 @@ describe('Outbox y RabbitMQ: caída del broker y atomicidad', () => {
       .useValue({ ...config, url: url.toString() })
       .compile();
     app = moduleRef.createNestApplication();
+    app.use(((request: Request, _response: Response, next: NextFunction) => {
+      (request as Request & { user?: { sub: string } }).user = {
+        sub: OWNER_ID,
+      };
+      next();
+    }) as RequestHandler);
     await app.init();
     db = app.get('DATABASE_CONNECTION');
     // Pendientes de otras suites: no interesan aquí.

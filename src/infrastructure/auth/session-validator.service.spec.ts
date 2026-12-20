@@ -26,3 +26,19 @@ describe('SessionValidatorService.obtenerIdentidad', () => {
     });
   });
 });
+
+describe('SessionValidatorService.validar', () => {
+  const service = new SessionValidatorService();
+
+  it('confirma una identidad establecida por el adaptador de confianza', async () => {
+    await expect(
+      service.validar({ user: { sub: 'usuario-opaco-01' } }),
+    ).resolves.toBe(true);
+  });
+
+  it('rechaza una petición sin identidad verificada', async () => {
+    await expect(service.validar()).rejects.toMatchObject({
+      response: { error: 'UNAUTHORIZED' },
+    });
+  });
+});

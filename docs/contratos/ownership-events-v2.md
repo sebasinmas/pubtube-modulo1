@@ -9,16 +9,23 @@ Las routing keys (`m1.video.uploaded`, `m1.metadata.updated`) y el
 `correlationId` conservan su semántica y formato.
 
 El adaptador de autenticación externo debe establecer `request.user.sub` después
-de verificar la sesión. Si no hay un `sub` no vacío, la API rechaza el inicio de
-la carga con `UNAUTHORIZED`.
+de verificar la sesión. Todas las rutas HTTP de contenido requieren un `sub` no
+vacío; si falta, responden `401 UNAUTHORIZED`.
 
 Los registros existentes reciben `owner_id = NULL`; no se realiza backfill ni
-atribución automática. Si un registro no tiene propietario verificable, las
-operaciones que producirían `m1.video.uploaded` o `m1.metadata.updated` se
-rechazan con `UNAUTHORIZED` antes de guardar cambios o publicar eventos. El
-registro puede resolverse mediante un proceso administrativo acordado, usando
-una fuente de propiedad verificable; hasta entonces no se emite un evento con
-un propietario supuesto.
+atribución automática. Los registros sin propietario no quedan accesibles por
+las rutas de contenido: responden `404 CONTENT_NOT_FOUND`, igual que un recurso
+inexistente o privado ajeno. El registro puede resolverse mediante un proceso
+administrativo acordado, usando una fuente de propiedad verificable; hasta
+entonces no se emite un evento con un propietario supuesto.
+
+El propietario puede acceder a todas las visibilidades. Otras identidades
+verificadas pueden descubrir contenido `public` en el catálogo y leer sus
+metadatos vigentes; `unlisted` se puede leer por ID conocido y no aparece en el
+catálogo; `private` solo es accesible por su propietario. El historial completo,
+incluidas las versiones puntuales, es exclusivo del propietario. Todas las
+escrituras y operaciones de sesión de subida se filtran por `owner_id`; la
+condición de propietario forma parte de la propia operación SQL de escritura.
 
 Los ejemplos anonimizados del sobre, las propiedades AMQP y las routing keys
 están en [`ejemplos/eventos-owner-v2.json`](ejemplos/eventos-owner-v2.json).

@@ -165,6 +165,7 @@ describe('VideoMetadataController', () => {
       expect(mockSessionValidator.validar).toHaveBeenCalled();
       expect(mockMetadataService.actualizarMetadatos).toHaveBeenCalledWith(
         'abc',
+        'usuario-pruebas-01',
         dto,
         'corr-id-1',
       );
@@ -180,6 +181,7 @@ describe('VideoMetadataController', () => {
 
       expect(mockMetadataService.actualizarMetadatos).toHaveBeenCalledWith(
         'abc',
+        'usuario-pruebas-01',
         expect.objectContaining({ title: 'T' }),
         expect.any(String),
       );
@@ -190,7 +192,10 @@ describe('VideoMetadataController', () => {
     it('devuelve la última versión de metadatos', async () => {
       const result = await controller.obtenerMetadata('abc', 'corr-id-2');
 
-      expect(mockMetadataService.obtenerMetadatos).toHaveBeenCalledWith('abc');
+      expect(mockMetadataService.obtenerMetadatos).toHaveBeenCalledWith(
+        'abc',
+        'usuario-pruebas-01',
+      );
       expect(result.metadata?.version).toBe(2);
     });
   });
@@ -214,7 +219,7 @@ describe('VideoMetadataController', () => {
 
       expect(
         mockMetadataService.obtenerMetadatosConHistorial,
-      ).toHaveBeenCalledWith('abc');
+      ).toHaveBeenCalledWith('abc', 'usuario-pruebas-01');
       expect(result.metadata?.version).toBe(2);
       expect(result.historial).toHaveLength(2);
       expect(result.historial[0].version).toBe(2);
@@ -254,7 +259,11 @@ describe('VideoMetadataController', () => {
     it('devuelve la versión puntual solicitada', async () => {
       const result = await controller.obtenerVersion('abc', 1);
 
-      expect(mockMetadataService.obtenerVersion).toHaveBeenCalledWith('abc', 1);
+      expect(mockMetadataService.obtenerVersion).toHaveBeenCalledWith(
+        'abc',
+        'usuario-pruebas-01',
+        1,
+      );
       expect(result.metadata.version).toBe(1);
     });
   });
@@ -266,6 +275,7 @@ describe('VideoMetadataController', () => {
 
       expect(mockContentQueryService.obtenerContenidos).toHaveBeenCalledWith(
         query,
+        'usuario-pruebas-01',
       );
       expect(resultado.totalItems).toBe(1);
       expect(resultado.items).toHaveLength(1);
@@ -277,6 +287,7 @@ describe('VideoMetadataController', () => {
 
       expect(mockContentQueryService.obtenerContenidos).toHaveBeenCalledWith(
         query,
+        'usuario-pruebas-01',
       );
     });
   });
@@ -293,7 +304,7 @@ describe('VideoMetadataController', () => {
       expect(mockSessionValidator.validar).toHaveBeenCalledTimes(1);
       expect(
         mockMetadataService.obtenerHistorialConEstado,
-      ).toHaveBeenCalledWith(contentId);
+      ).toHaveBeenCalledWith(contentId, 'usuario-pruebas-01');
       expect(resultado.contentId).toBe(contentId);
       expect(resultado.status).toBe(VideoStatus.LISTO);
       expect(resultado.currentMetadata?.version).toBe(2);
@@ -306,7 +317,7 @@ describe('VideoMetadataController', () => {
       expect(mockSessionValidator.validar).toHaveBeenCalledTimes(1);
       expect(
         mockMetadataService.obtenerHistorialConEstado,
-      ).toHaveBeenCalledWith(contentId);
+      ).toHaveBeenCalledWith(contentId, 'usuario-pruebas-01');
       expect(resultado.status).toBe(VideoStatus.LISTO);
     });
 

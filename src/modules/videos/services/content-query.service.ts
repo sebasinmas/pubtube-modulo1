@@ -1,6 +1,6 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { count, desc, eq } from 'drizzle-orm';
-import { videos } from '../../../db/schema.js';
+import { and, count, desc, eq, getTableColumns, or } from 'drizzle-orm';
+import { metadataVersions, videos } from '../../../db/schema.js';
 import type { DrizzleDb } from '../../../db/types.js';
 import { MinioService } from '../../../infrastructure/minio/minio.service.js';
 import {
@@ -18,24 +18,39 @@ export class ContentQueryService {
 
   async obtenerContenidos(
     query: GetContentQueryDto,
+    ownerId: string,
   ): Promise<GetContentResponseDto<VideoRow>> {
     const page = query.page ?? 1;
     const size = query.size ?? 10;
     const offset = (page - 1) * size;
 
-    const condition = query.status
-      ? eq(videos.status, query.status)
-      : undefined;
+    const metadataActual = this.db
+      .selectDistinctOn([metadataVersions.videoId], {
+        videoId: metadataVersions.videoId,
+        visibility: metadataVersions.visibility,
+      })
+      .from(metadataVersions)
+      .orderBy(metadataVersions.videoId, desc(metadataVersions.version))
+      .as('metadata_actual');
+    const condition = and(
+      query.status ? eq(videos.status, query.status) : undefined,
+      or(eq(videos.owner_id, ownerId), eq(metadataActual.visibility, 'public')),
+    );
 
     const [items, totalResult] = await Promise.all([
       this.db
-        .select()
+        .select({ ...getTableColumns(videos) })
         .from(videos)
+        .leftJoin(metadataActual, eq(metadataActual.videoId, videos.id))
         .where(condition)
         .orderBy(desc(videos.created_at), desc(videos.id))
         .limit(size)
         .offset(offset),
-      this.db.select({ count: count() }).from(videos).where(condition),
+      this.db
+        .select({ count: count() })
+        .from(videos)
+        .leftJoin(metadataActual, eq(metadataActual.videoId, videos.id))
+        .where(condition),
     ]);
 
     const resolvedItems = await Promise.all(

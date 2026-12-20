@@ -1,15 +1,14 @@
-import { UnauthorizedException } from '@nestjs/common';
+import { NotFoundException } from '@nestjs/common';
 
 /** Código SQLSTATE de PostgreSQL para violación de restricción única. */
 const PG_UNIQUE_VIOLATION = '23505';
 
-/** Contenido legado cuya identidad de propietario no puede verificarse. */
-export function propietarioNoVerificado(): UnauthorizedException {
-  return new UnauthorizedException({
-    statusCode: 401,
-    error: 'UNAUTHORIZED',
-    message:
-      'No se puede modificar ni emitir eventos para contenido sin propietario verificado',
+/** Respuesta uniforme para recursos inexistentes o privados sin acceso. */
+export function contenidoNoEncontrado(): NotFoundException {
+  return new NotFoundException({
+    statusCode: 404,
+    error: 'CONTENT_NOT_FOUND',
+    message: 'Contenido no encontrado',
   });
 }
 

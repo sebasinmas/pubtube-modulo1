@@ -10,6 +10,7 @@ import type { DrizzleDb } from '../../../db/types.js';
 const CHECKSUM = 'a'.repeat(64);
 const SESSION_ID = '11111111-1111-4111-8111-111111111111';
 const EXISTENTE_ID = '22222222-2222-4222-8222-222222222222';
+const OWNER_ID = 'repositorio-owner';
 
 function violacionDeUnicidad(constraint: string): DrizzleQueryError {
   return new DrizzleQueryError(
@@ -50,7 +51,7 @@ describe('VideoRepository.marcarComoSubido', () => {
     fake.returning.mockResolvedValueOnce([{ id: SESSION_ID }]);
 
     await expect(
-      repository.marcarComoSubido(SESSION_ID, CHECKSUM),
+      repository.marcarComoSubido(SESSION_ID, OWNER_ID, CHECKSUM),
     ).resolves.toEqual({ id: SESSION_ID });
   });
 
@@ -61,7 +62,7 @@ describe('VideoRepository.marcarComoSubido', () => {
     fake.limit.mockResolvedValueOnce([{ id: EXISTENTE_ID }]);
 
     const error: unknown = await repository
-      .marcarComoSubido(SESSION_ID, CHECKSUM)
+      .marcarComoSubido(SESSION_ID, OWNER_ID, CHECKSUM)
       .catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(ChecksumDuplicadoError);
@@ -77,7 +78,7 @@ describe('VideoRepository.marcarComoSubido', () => {
     fake.limit.mockResolvedValueOnce([]);
 
     await expect(
-      repository.marcarComoSubido(SESSION_ID, CHECKSUM),
+      repository.marcarComoSubido(SESSION_ID, OWNER_ID, CHECKSUM),
     ).rejects.toBe(original);
   });
 
@@ -86,7 +87,7 @@ describe('VideoRepository.marcarComoSubido', () => {
     fake.returning.mockRejectedValueOnce(original);
 
     await expect(
-      repository.marcarComoSubido(SESSION_ID, CHECKSUM),
+      repository.marcarComoSubido(SESSION_ID, OWNER_ID, CHECKSUM),
     ).rejects.toBe(original);
     expect(fake.limit).not.toHaveBeenCalled();
   });
@@ -100,6 +101,7 @@ describe('VideoRepository: trabajo en la misma transacción', () => {
 
     await new VideoRepository(fake.db).marcarComoSubido(
       SESSION_ID,
+      OWNER_ID,
       CHECKSUM,
       alActualizar,
     );
@@ -131,8 +133,11 @@ describe('VideoRepository: trabajo en la misma transacción', () => {
     fake.returning.mockResolvedValueOnce([{ id: SESSION_ID }]);
 
     await expect(
-      new VideoRepository(fake.db).marcarComoSubido(SESSION_ID, CHECKSUM, () =>
-        Promise.reject(new Error('outbox caído')),
+      new VideoRepository(fake.db).marcarComoSubido(
+        SESSION_ID,
+        OWNER_ID,
+        CHECKSUM,
+        () => Promise.reject(new Error('outbox caído')),
       ),
     ).rejects.toThrow('outbox caído');
   });

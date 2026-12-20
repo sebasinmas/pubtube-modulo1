@@ -122,6 +122,7 @@ describe('VideoThumbnailController (POST /api/content/:id/thumbnail)', () => {
     );
     expect(mockThumbnailService.subirMiniatura).toHaveBeenCalledWith(
       VALID_UUID,
+      'usuario-pruebas-01',
       expect.objectContaining({
         buffer: JPG_BYTES,
         mimetype: 'image/jpeg',

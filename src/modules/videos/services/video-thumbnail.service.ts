@@ -2,12 +2,12 @@ import {
   ConflictException,
   Injectable,
   Logger,
-  NotFoundException,
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import type { VideoRow } from '../../../db/schema.js';
 import { MinioService } from '../../../infrastructure/minio/minio.service.js';
 import { VideoRepository } from '../repository/video.repository.js';
+import { contenidoNoEncontrado } from '../video.errors.js';
 
 export type FormatoMiniatura = 'jpg' | 'png';
 
@@ -60,12 +60,16 @@ export class VideoThumbnailService {
   */
   async subirMiniatura(
     videoId: string,
+    ownerId: string,
     archivo: ArchivoMiniatura,
   ): Promise<MiniaturaGuardada> {
     const formato = this.validarImagen(archivo);
 
-    const video = await this.videoRepository.buscarPorId(videoId);
-    if (!video) throw new NotFoundException('Video no encontrado');
+    const video = await this.videoRepository.buscarPorIdYPropietario(
+      videoId,
+      ownerId,
+    );
+    if (!video || video.owner_id !== ownerId) throw contenidoNoEncontrado();
     if (video.status === 'publicado') {
       throw new ConflictException(
         'No se puede cambiar la miniatura de un video publicado',
@@ -74,6 +78,7 @@ export class VideoThumbnailService {
 
     const thumbnailUrl = await this.guardarMiniatura(
       video,
+      ownerId,
       archivo.buffer,
       formato,
     );
@@ -91,6 +96,7 @@ export class VideoThumbnailService {
   */
   async guardarMiniatura(
     video: VideoRow,
+    ownerId: string,
     imagen: Buffer,
     formato: FormatoMiniatura,
   ): Promise<string> {
@@ -109,10 +115,11 @@ export class VideoThumbnailService {
     try {
       const fila = await this.videoRepository.actualizarMiniatura(
         video.id,
+        ownerId,
         thumbnailUrl,
       );
       // El video pudo eliminarse mientras se subía (limpieza de borradores).
-      if (!fila) throw new NotFoundException('Video no encontrado');
+      if (!fila) throw contenidoNoEncontrado();
     } catch (error) {
       if (claveAnterior !== clave) await this.eliminarSilencioso(bucket, clave);
       throw error;

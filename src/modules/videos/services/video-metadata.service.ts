@@ -1,4 +1,4 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { and, desc, eq } from 'drizzle-orm';
 import { metadataVersions, videos } from '../../../db/schema.js';
 import type { DrizzleDb } from '../../../db/types.js';
@@ -6,10 +6,9 @@ import { MessageBrokerService } from '../../../infrastructure/messaging/message-
 import { UpdateMetadataDto } from '../dto/update-metadata.dto.js';
 import {
   ContentHistoryResponseDto,
-  ContentNotFoundErrorDto,
   MetadataVersionItemDto,
 } from '../dto/content-history.dto.js';
-import { propietarioNoVerificado } from '../video.errors.js';
+import { contenidoNoEncontrado } from '../video.errors.js';
 import {
   VideoMetadata,
   VideoStatus,
@@ -32,6 +31,7 @@ export class VideoMetadataService {
    */
   async actualizarMetadatos(
     contentId: string,
+    ownerId: string,
     metadata: UpdateMetadataDto,
     correlationId?: string,
   ): Promise<{
@@ -43,22 +43,19 @@ export class VideoMetadataService {
       const [video] = await tx
         .select()
         .from(videos)
-        .where(eq(videos.id, contentId))
+        .where(and(eq(videos.id, contentId), eq(videos.owner_id, ownerId)))
         .for('update')
         .limit(1);
 
-      if (!video) {
-        throw new NotFoundException('Video no encontrado');
-      }
-      if (!video.owner_id || video.owner_id.trim().length === 0) {
-        throw propietarioNoVerificado();
+      if (!video || video.owner_id !== ownerId) {
+        throw contenidoNoEncontrado();
       }
 
       if (video.status === 'borrador') {
         await tx
           .update(videos)
           .set({ status: 'listo' })
-          .where(eq(videos.id, contentId));
+          .where(and(eq(videos.id, contentId), eq(videos.owner_id, ownerId)));
       }
 
       const [ultima] = await tx
@@ -90,7 +87,7 @@ export class VideoMetadataService {
         'm1.metadata.updated',
         {
           contentId,
-          ownerId: video.owner_id,
+          ownerId,
           version: fila.version,
           title: fila.title,
           tags: fila.tags ?? [],
@@ -114,20 +111,21 @@ export class VideoMetadataService {
   }
 
   /** Lee la última versión de metadatos de un video (null si aún no tiene). */
-  async obtenerMetadatos(contentId: string): Promise<{
+  async obtenerMetadatos(
+    contentId: string,
+    ownerId: string,
+  ): Promise<{
     status: number;
     contentId: string;
     metadata: VideoMetadata | null;
   }> {
     const [video] = await this.db
-      .select({ id: videos.id })
+      .select({ id: videos.id, ownerId: videos.owner_id })
       .from(videos)
       .where(eq(videos.id, contentId))
       .limit(1);
 
-    if (!video) {
-      throw new NotFoundException('Video no encontrado');
-    }
+    if (!video) throw contenidoNoEncontrado();
 
     const [fila] = await this.db
       .select()
@@ -135,6 +133,14 @@ export class VideoMetadataService {
       .where(eq(metadataVersions.videoId, contentId))
       .orderBy(desc(metadataVersions.version))
       .limit(1);
+
+    if (
+      video.ownerId !== ownerId &&
+      (!fila ||
+        (fila.visibility !== 'public' && fila.visibility !== 'unlisted'))
+    ) {
+      throw contenidoNoEncontrado();
+    }
 
     return {
       status: 200,
@@ -147,33 +153,32 @@ export class VideoMetadataService {
    * Devuelve la versión vigente de metadatos junto con el historial completo
    * de versiones del video, de la más reciente a la más antigua.
    */
-  async obtenerMetadatosConHistorial(contentId: string): Promise<{
+  async obtenerMetadatosConHistorial(
+    contentId: string,
+    ownerId: string,
+  ): Promise<{
     status: number;
     contentId: string;
     metadata: VideoMetadata | null;
     historial: VideoMetadata[];
   }> {
-    const [video] = await this.db
-      .select({ id: videos.id })
-      .from(videos)
-      .where(eq(videos.id, contentId))
-      .limit(1);
-
-    if (!video) {
-      throw new NotFoundException('Video no encontrado');
-    }
-
     const filas = await this.db
-      .select()
-      .from(metadataVersions)
-      .where(eq(metadataVersions.videoId, contentId))
+      .select({ metadata: metadataVersions })
+      .from(videos)
+      .leftJoin(metadataVersions, eq(metadataVersions.videoId, videos.id))
+      .where(and(eq(videos.id, contentId), eq(videos.owner_id, ownerId)))
       .orderBy(desc(metadataVersions.version));
+
+    if (filas.length === 0) throw contenidoNoEncontrado();
+    const versiones = filas.flatMap((fila) =>
+      fila.metadata ? [fila.metadata] : [],
+    );
 
     return {
       status: 200,
       contentId,
-      metadata: filas[0] ? this.aEntidad(filas[0]) : null,
-      historial: filas.map((fila) => this.aEntidad(fila)),
+      metadata: versiones[0] ? this.aEntidad(versiones[0]) : null,
+      historial: versiones.map((fila) => this.aEntidad(fila)),
     };
   }
 
@@ -184,6 +189,7 @@ export class VideoMetadataService {
    */
   async obtenerHistorialConEstado(
     contentId: string,
+    ownerId: string,
   ): Promise<ContentHistoryResponseDto> {
     const filas = await this.db
       .select({
@@ -193,17 +199,11 @@ export class VideoMetadataService {
       })
       .from(videos)
       .leftJoin(metadataVersions, eq(metadataVersions.videoId, videos.id))
-      .where(eq(videos.id, contentId))
+      .where(and(eq(videos.id, contentId), eq(videos.owner_id, ownerId)))
       .orderBy(desc(metadataVersions.version));
 
     if (filas.length === 0) {
-      throw new NotFoundException(
-        new ContentNotFoundErrorDto({
-          statusCode: 404,
-          error: 'CONTENT_NOT_FOUND',
-          message: 'Contenido no encontrado',
-        }),
-      );
+      throw contenidoNoEncontrado();
     }
 
     const history = filas
@@ -224,6 +224,7 @@ export class VideoMetadataService {
   /** Lee una versión puntual de metadatos. */
   async obtenerVersion(
     contentId: string,
+    ownerId: string,
     version: number,
   ): Promise<{
     status: number;
@@ -231,24 +232,24 @@ export class VideoMetadataService {
     metadata: VideoMetadata;
   }> {
     const [fila] = await this.db
-      .select()
+      .select({ metadata: metadataVersions })
       .from(metadataVersions)
+      .innerJoin(videos, eq(videos.id, metadataVersions.videoId))
       .where(
         and(
           eq(metadataVersions.videoId, contentId),
           eq(metadataVersions.version, version),
+          eq(videos.owner_id, ownerId),
         ),
       )
       .limit(1);
 
-    if (!fila) {
-      throw new NotFoundException('Versión de metadatos no encontrada');
-    }
+    if (!fila?.metadata) throw contenidoNoEncontrado();
 
     return {
       status: 200,
       contentId,
-      metadata: this.aEntidad(fila),
+      metadata: this.aEntidad(fila.metadata),
     };
   }
 
