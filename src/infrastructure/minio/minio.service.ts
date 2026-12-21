@@ -104,10 +104,14 @@ export class MinioService {
     }
   }
 
-  async createMultipartUpload(objectName: string): Promise<string> {
+  async createMultipartUpload(
+    objectName: string,
+    contentType?: string,
+  ): Promise<string> {
     const command = new CreateMultipartUploadCommand({
       Bucket: process.env.MINIO_BUCKET_CONTENT!,
       Key: objectName,
+      ...(contentType ? { ContentType: contentType } : {}),
     });
 
     const response = await this.client.send(command);
@@ -180,10 +184,21 @@ export class MinioService {
     Tamaño real en bytes del objeto ensamblado (HeadObject, sin descargarlo).
   */
   async obtenerTamanoObjeto(bucket: string, object: string): Promise<number> {
+    const info = await this.obtenerMetadatosObjeto(bucket, object);
+    return info.sizeBytes;
+  }
+
+  async obtenerMetadatosObjeto(
+    bucket: string,
+    object: string,
+  ): Promise<{ sizeBytes: number; contentType?: string }> {
     const response = await this.client.send(
       new HeadObjectCommand({ Bucket: bucket, Key: object }),
     );
-    return response.ContentLength ?? 0;
+    return {
+      sizeBytes: response.ContentLength ?? 0,
+      ...(response.ContentType ? { contentType: response.ContentType } : {}),
+    };
   }
 
   /*
@@ -246,6 +261,24 @@ export class MinioService {
     return getSignedUrl(
       this.presignClient,
       new GetObjectCommand({ Bucket: bucket, Key: object }),
+      { expiresIn: expiryInSeconds },
+    );
+  }
+
+  /** URL de descarga firmada con el endpoint S3 interno usado por la API. */
+  async obtenerUrlLecturaInterna(
+    bucket: string,
+    object: string,
+    contentType: string,
+    expiryInSeconds: number = 3600,
+  ): Promise<string> {
+    return getSignedUrl(
+      this.client,
+      new GetObjectCommand({
+        Bucket: bucket,
+        Key: object,
+        ResponseContentType: contentType,
+      }),
       { expiresIn: expiryInSeconds },
     );
   }

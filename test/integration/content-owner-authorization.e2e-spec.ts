@@ -32,6 +32,15 @@ describe('Issue #41 · autorización por propietario (E2E PostgreSQL)', () => {
     getPresignedUrl: vi.fn().mockResolvedValue('https://storage.test/parte'),
     abortarMultipartUpload: vi.fn().mockResolvedValue(undefined),
     subirObjeto: vi.fn().mockResolvedValue(undefined),
+    obtenerMetadatosObjeto: vi
+      .fn()
+      .mockResolvedValue({ sizeBytes: 1024, contentType: 'video/mp4' }),
+    obtenerUrlLecturaInterna: vi
+      .fn()
+      .mockImplementation(
+        (_bucket: string, key: string) =>
+          `http://garage:3900/videos/${key}?X-Amz-Signature=test`,
+      ),
     obtenerStorageUrl: vi
       .fn()
       .mockImplementation(
@@ -128,6 +137,9 @@ describe('Issue #41 · autorización por propietario (E2E PostgreSQL)', () => {
     ).then((result) => result);
     expect(respuesta.status).toBe(404);
     expect(respuesta.body.error).toBe('CONTENT_NOT_FOUND');
+    await comoB(
+      request(servidor()).get(`/api/content/${video.id}/download-url`),
+    ).expect(404);
   });
 
   it('A lee y edita su video; B no lo ve, no lo modifica y recibe 404 idéntico al inexistente', async () => {
@@ -145,6 +157,15 @@ describe('Issue #41 · autorización por propietario (E2E PostgreSQL)', () => {
     await comoA(
       request(servidor()).get(`/api/content/${privado.id}/metadata`),
     ).expect(200);
+    const descargaPropietario = await comoA(
+      request(servidor()).get(`/api/content/${privado.id}/download-url`),
+    ).expect(200);
+    expect(descargaPropietario.body).toMatchObject({
+      url: expect.stringMatching(/^http:\/\/garage:3900\//),
+      expiresIn: 3600,
+      contentType: 'video/mp4',
+      sizeBytes: 1024,
+    });
     await comoA(
       request(servidor()).get(`/api/content/${privado.id}/history`),
     ).expect(200);
@@ -163,6 +184,9 @@ describe('Issue #41 · autorización por propietario (E2E PostgreSQL)', () => {
     );
     expect(privadoB.status).toBe(404);
     expect(privadoB.body).toEqual(inexistenteB.body);
+    await comoB(
+      request(servidor()).get(`/api/content/${privado.id}/download-url`),
+    ).expect(404);
 
     const catalogoB = await comoB(
       request(servidor()).get('/api/content'),
@@ -275,10 +299,19 @@ describe('Issue #41 · autorización por propietario (E2E PostgreSQL)', () => {
       request(servidor()).get(`/api/content/${publico.id}/metadata`),
     ).expect(200);
     await comoB(
+      request(servidor()).get(`/api/content/${publico.id}/download-url`),
+    ).expect(200);
+    await comoB(
       request(servidor()).get(`/api/content/${noListado.id}/metadata`),
     ).expect(200);
     await comoB(
+      request(servidor()).get(`/api/content/${noListado.id}/download-url`),
+    ).expect(200);
+    await comoB(
       request(servidor()).get(`/api/content/${privado.id}/metadata`),
+    ).expect(404);
+    await comoB(
+      request(servidor()).get(`/api/content/${privado.id}/download-url`),
     ).expect(404);
     await comoB(
       request(servidor()).get(`/api/content/${publico.id}/history`),
