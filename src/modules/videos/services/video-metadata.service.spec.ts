@@ -184,7 +184,17 @@ describe('VideoMetadataService.actualizarMetadatos', () => {
   it('incrementa la versión cuando ya existen metadatos', async () => {
     const fila = filaBase({ version: 3 });
     const mockDb = createMockDb({
-      selects: [[{ id: 'abc', owner_id: OWNER_ID }], [{ version: 2 }]],
+      selects: [
+        [{ id: 'abc', owner_id: OWNER_ID }],
+        [
+          filaBase({
+            version: 2,
+            title: 'Título anterior',
+            description: 'Descripción anterior',
+            tags: ['anterior'],
+          }),
+        ],
+      ],
       insertReturn: [fila],
     });
     const service = new VideoMetadataService(
@@ -209,6 +219,57 @@ describe('VideoMetadataService.actualizarMetadatos', () => {
     expect(mockBroker.publish).toHaveBeenCalledWith(
       'm1.metadata.updated',
       expect.objectContaining({ ownerId: OWNER_ID, version: 3 }),
+      expect.any(Object),
+    );
+  });
+
+  it('devuelve la versión vigente sin insertar ni emitir evento si la metadata es equivalente', async () => {
+    const actual = filaBase({ version: 4 });
+    const mockDb = createMockDb({
+      selects: [[{ id: 'abc', status: 'listo', owner_id: OWNER_ID }], [actual]],
+    });
+    const service = new VideoMetadataService(
+      mockDb as unknown as DrizzleDb,
+      mockBroker as unknown as MessageBrokerService,
+    );
+
+    const result = await service.actualizarMetadatos('abc', OWNER_ID, {
+      title: ' Mi video ',
+      description: '   ',
+      tags: [],
+      visibility: VideoVisibility.PUBLIC,
+    });
+
+    expect(result.metadata.version).toBe(4);
+    expect(result.metadata.id).toBe(actual.id);
+    expect(mockDb.insert).not.toHaveBeenCalled();
+    expect(mockBroker.publish).not.toHaveBeenCalled();
+  });
+
+  it('conserva el evento si la metadata coincide pero el video aún debe salir de borrador', async () => {
+    const actual = filaBase({ version: 4 });
+    const mockDb = createMockDb({
+      selects: [
+        [{ id: 'abc', status: 'borrador', owner_id: OWNER_ID }],
+        [actual],
+      ],
+    });
+    const service = new VideoMetadataService(
+      mockDb as unknown as DrizzleDb,
+      mockBroker as unknown as MessageBrokerService,
+    );
+
+    const result = await service.actualizarMetadatos('abc', OWNER_ID, {
+      title: actual.title,
+      visibility: VideoVisibility.PUBLIC,
+    });
+
+    expect(result.metadata.version).toBe(4);
+    expect(mockDb.insert).not.toHaveBeenCalled();
+    expect(mockDb.update().set).toHaveBeenCalledWith({ status: 'listo' });
+    expect(mockBroker.publish).toHaveBeenCalledWith(
+      'm1.metadata.updated',
+      expect.objectContaining({ version: 4, status: 'listo' }),
       expect.any(Object),
     );
   });

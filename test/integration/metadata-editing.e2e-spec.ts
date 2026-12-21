@@ -402,6 +402,18 @@ describe('US-A2 · Edición de metadatos (E2E con PostgreSQL real)', () => {
       });
     });
 
+    it('repetir el mismo PUT conserva una sola versión y no duplica el evento', async () => {
+      const video = await crearVideoBorrador();
+
+      const primera = await putMetadata(video.id, METADATA_V1).expect(200);
+      const repetida = await putMetadata(video.id, METADATA_V1).expect(200);
+
+      expect(primera.body.metadata.version).toBe(1);
+      expect(repetida.body.metadata).toEqual(primera.body.metadata);
+      expect(await obtenerVersiones(video.id)).toHaveLength(1);
+      expect(await eventosMetadataActualizada(video.id)).toHaveLength(1);
+    });
+
     it('el segundo PUT inserta version = 2 y deja intacta la fila de la version = 1', async () => {
       const video = await crearVideoBorrador();
 
