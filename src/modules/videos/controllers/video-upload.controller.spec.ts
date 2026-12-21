@@ -199,6 +199,7 @@ describe('VideoUploadController', () => {
       expect(result).toEqual({ status: 201, uploadSessionId: GENERATED_UUID });
       expect(minio.createMultipartUpload).toHaveBeenCalledWith(
         `${GENERATED_UUID}/tutorial.mp4`,
+        'video/mp4',
       );
       expect(repository.crearBorrador).toHaveBeenCalledWith({
         id: GENERATED_UUID,

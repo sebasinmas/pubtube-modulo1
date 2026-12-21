@@ -24,6 +24,8 @@ import { VideoMetadataController } from './modules/videos/controllers/video-meta
 import { HealthController } from './health/health.controller.js';
 import { VideoThumbnailService } from './modules/videos/services/video-thumbnail.service.js';
 import { VideoThumbnailController } from './modules/videos/controllers/video-thumbnail.controller.js';
+import { VideoDownloadController } from './modules/videos/controllers/video-download.controller.js';
+import { ContentDownloadService } from './modules/videos/services/content-download.service.js';
 
 @Module({
   imports: [
@@ -45,6 +47,7 @@ import { VideoThumbnailController } from './modules/videos/controllers/video-thu
     VideoUploadController,
     VideoMetadataController,
     VideoThumbnailController,
+    VideoDownloadController,
   ],
   providers: [
     VideoStateService,
@@ -55,6 +58,7 @@ import { VideoThumbnailController } from './modules/videos/controllers/video-thu
     VideoRepository,
     YoutubeService,
     VideoThumbnailService,
+    ContentDownloadService,
   ],
 })
 export class AppModule implements NestModule {

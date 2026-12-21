@@ -18,7 +18,7 @@ Sus responsabilidades abarcan desde la ingesta de los archivos multimedia hasta 
 
 | Historia                                   | Estado                   | Descripción                                                                                                                                                                                                                  |
 | ------------------------------------------ | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **US-A1: Carga resumible**                 | ✅ Expuesta vía HTTP     | Subida por partes (S3 Multipart) con URLs prefirmadas, consulta de progreso y cálculo de checksum SHA-256 al completar.                                                                                                      |
+| **US-A1: Carga resumible**                 | ✅ Expuesta vía HTTP     | Subida por partes (S3 Multipart) con URLs prefirmadas, consulta de progreso y cálculo de checksum SHA-256 al completar; `GET /api/content/:id/download-url` entrega a M3 una URL de descarga interna por 1 hora.          |
 | **US-A2: Metadatos versionados**           | ✅ Expuesta vía HTTP     | `PUT /api/content/:id/metadata`, `GET /api/content/:id`, `GET /api/content/:id/history` (estado actual e historial inmutable), `GET /api/content/:id/metadata` y evento `m1.metadata.updated`.                                  |
 | **US-A3: Miniatura del contenido**         | ✅ Expuesta vía HTTP     | `POST /api/content/:id/thumbnail`, validación jpg/png y tamaño configurable en Garage.                                                                                                                                       |
 | **US-A4: Máquina de estados**              | 🟡 Parcial               | `POST /api/content/:id/listo` expuesto vía HTTP; `listo → programado` en capa de servicio; `programado → publicado` vía cron cada 5 min.                                                                                     |
@@ -119,6 +119,7 @@ Contenido de `.env.example`:
 ```dotenv
 # Configuración API
 API_PORT=8000
+M3_AUTH_BASE_URL=http://host.docker.internal:8003
 
 # Credenciales de PostgreSQL
 POSTGRES_USER=pubtube
@@ -135,6 +136,7 @@ DATABASE_URL=postgresql://pubtube:pubtube_secret@localhost:5433/pubtube_db
 MINIO_ENDPOINT=localhost
 MINIO_PORT=9000
 MINIO_API_PORT=9000
+MINIO_PUBLIC_URL=http://localhost:9000
 # Garage exige access key >= 8 caracteres y secret key >= 16 caracteres.
 MINIO_ACCESS_KEY=adminminio
 MINIO_SECRET_KEY=minio_secret_key_123
@@ -162,11 +164,15 @@ RABBITMQ_EXCHANGE=pubtube.events
 | `MINIO_PORT`                                                            | Puerto al que se conecta la API. Tiene prioridad sobre `MINIO_API_PORT`. Dentro de Docker debe ser `3900` (el compose ya lo fija); **ejecutando la API en el host debe ser `9000`**. |
 | `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY`                                 | Credenciales S3 que Garage crea al arrancar y que la API usa para firmar peticiones. Garage exige ≥ 8 caracteres para la key y ≥ 16 para el secret.                                  |
 | `MINIO_BUCKET_CONTENT` / `MINIO_BUCKET_THUMBNAILS`                      | Buckets aprovisionados al levantar el entorno.                                                                                                                                       |
+| `M3_AUTH_BASE_URL`                                                       | Origen interno de M3 para validar el Bearer con `GET /api/auth/me`; en VPS usa el DNS del servicio M3 en la red Docker compartida.                                                    |
+| `MINIO_PUBLIC_URL`                                                       | Origen público HTTPS de Garage usado por navegador. `GET /api/content/:id/download-url` firma por separado contra `http://garage:3900` para que M3 descargue dentro de Docker.          |
 | `AWS_REQUEST_CHECKSUM_CALCULATION` / `AWS_RESPONSE_CHECKSUM_VALIDATION` | Deben ser `WHEN_REQUIRED`: las versiones recientes del AWS SDK agregan checksums CRC por defecto que Garage no acepta.                                                               |
 | `GARAGE_RPC_SECRET` / `GARAGE_ADMIN_TOKEN`                              | Secretos del servidor Garage. Se inyectan por variable de entorno (no viven en `garage.toml`). El RPC secret es de 32 bytes en hex (`openssl rand -hex 32`).                         |
 | `MAX_UPLOAD_SIZE_BYTES`                                                 | Opcional. Tamaño máximo declarado por carga (2 GB por defecto).                                                                                                                      |
 
 > **RabbitMQ:** `RABBITMQ_HOST`, `RABBITMQ_USER` y `RABBITMQ_PASSWORD` son obligatorias: sin ellas la API no arranca. Un `.env` anterior debe copiar el bloque `RABBITMQ_*` de `.env.example`.
+
+> **Descarga M1 → M3:** `GET /api/content/{contentId}/download-url` requiere la misma sesión que los endpoints de metadatos y aplica sus reglas de propietario/visibilidad. Devuelve `{ url, expiresIn, contentType, sizeBytes }`; la URL dura 3600 segundos y apunta al S3 interno de Garage. En producción, M1, Garage y M3 deben compartir una red Docker donde M3 pueda resolver `garage:3900`.
 
 > **Variables obligatorias:** los compose usan `${VAR:?}` para credenciales y secretos. Si falta alguna (por ejemplo, un `.env` antiguo sin `GARAGE_RPC_SECRET`), `docker compose` aborta indicando cuál. Para actualizar un `.env` existente, copia las variables nuevas desde `.env.example`.
 
