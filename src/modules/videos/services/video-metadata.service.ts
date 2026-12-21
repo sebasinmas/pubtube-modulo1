@@ -18,6 +18,32 @@ import {
 type FilaMetadata = typeof metadataVersions.$inferSelect;
 type DatabaseVisibility = 'public' | 'private' | 'unlisted';
 
+function normalizarTextoOpcional(
+  valor: string | null | undefined,
+): string | null {
+  return valor?.trim() ? valor : null;
+}
+
+function mismaMetadata(
+  actual: FilaMetadata,
+  nueva: UpdateMetadataDto,
+): boolean {
+  const etiquetasActuales = actual.tags ?? [];
+  const etiquetasNuevas = nueva.tags ?? [];
+  const visibilidadNueva = nueva.visibility as DatabaseVisibility;
+
+  return (
+    actual.title.trim() === nueva.title.trim() &&
+    normalizarTextoOpcional(actual.description) ===
+      normalizarTextoOpcional(nueva.description) &&
+    actual.visibility === visibilidadNueva &&
+    etiquetasActuales.length === etiquetasNuevas.length &&
+    etiquetasActuales.every(
+      (etiqueta, indice) => etiqueta === etiquetasNuevas[indice],
+    )
+  );
+}
+
 @Injectable()
 export class VideoMetadataService {
   constructor(
@@ -51,19 +77,45 @@ export class VideoMetadataService {
         throw contenidoNoEncontrado();
       }
 
-      if (video.status === 'borrador') {
+      const [ultima] = await tx
+        .select()
+        .from(metadataVersions)
+        .where(eq(metadataVersions.videoId, contentId))
+        .orderBy(desc(metadataVersions.version))
+        .limit(1);
+
+      const cambiarEstado = video.status === 'borrador';
+      if (cambiarEstado) {
         await tx
           .update(videos)
           .set({ status: 'listo' })
           .where(and(eq(videos.id, contentId), eq(videos.owner_id, ownerId)));
       }
 
-      const [ultima] = await tx
-        .select({ version: metadataVersions.version })
-        .from(metadataVersions)
-        .where(eq(metadataVersions.videoId, contentId))
-        .orderBy(desc(metadataVersions.version))
-        .limit(1);
+      if (ultima && mismaMetadata(ultima, metadata)) {
+        // Si el único cambio fue salir de borrador, se conserva el evento que
+        // comunica esa transición sin duplicar la versión de metadatos.
+        if (cambiarEstado) {
+          await this.broker.publish(
+            'm1.metadata.updated',
+            {
+              contentId,
+              ownerId,
+              version: ultima.version,
+              title: ultima.title,
+              tags: ultima.tags ?? [],
+              visibility: ultima.visibility,
+              status: 'listo',
+              ...(ultima.description !== null
+                ? { description: ultima.description }
+                : {}),
+            },
+            { correlationId, tx, eventVersion: 2 },
+          );
+        }
+
+        return ultima;
+      }
 
       const nuevaVersion = (ultima?.version ?? 0) + 1;
 
@@ -79,8 +131,7 @@ export class VideoMetadataService {
         })
         .returning();
 
-      const estadoResultante =
-        video.status === 'borrador' ? 'listo' : video.status;
+      const estadoResultante = cambiarEstado ? 'listo' : video.status;
 
       // Mismo commit: el evento existe si y solo si el cambio se persistió.
       await this.broker.publish(
