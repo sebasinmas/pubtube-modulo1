@@ -200,8 +200,10 @@ export class VideoUploadController {
 
     const videoId = randomUUID();
     const objectKey = `${videoId}/${sanitizedFilename}`;
-    const minioUploadId =
-      await this.minioService.createMultipartUpload(objectKey);
+    const minioUploadId = await this.minioService.createMultipartUpload(
+      objectKey,
+      payload.mimeType,
+    );
 
     try {
       await this.videoRepository.crearBorrador({

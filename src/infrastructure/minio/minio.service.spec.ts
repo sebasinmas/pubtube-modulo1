@@ -95,6 +95,19 @@ describe('MinioService', () => {
       expect(command.input).toEqual({ Bucket: 'videos', Key: 'id/video.mp4' });
     });
 
+    it('createMultipartUpload registra el Content-Type declarado para el objeto', async () => {
+      send.mockResolvedValueOnce({ UploadId: 'upload-1' });
+
+      await service.createMultipartUpload('id/video.mp4', 'video/mp4');
+
+      const command = send.mock.calls[0][0] as CreateMultipartUploadCommand;
+      expect(command.input).toEqual({
+        Bucket: 'videos',
+        Key: 'id/video.mp4',
+        ContentType: 'video/mp4',
+      });
+    });
+
     it('completeMultipartUpload traduce las partes al formato S3', async () => {
       send.mockResolvedValueOnce({});
 
@@ -169,6 +182,17 @@ describe('MinioService', () => {
       expect(size).toBe(1234);
     });
 
+    it('obtenerMetadatosObjeto devuelve tamaño y Content-Type del objeto', async () => {
+      send.mockResolvedValueOnce({
+        ContentLength: 1234,
+        ContentType: 'video/mp4',
+      });
+
+      await expect(
+        service.obtenerMetadatosObjeto('videos', 'id/video.mp4'),
+      ).resolves.toEqual({ sizeBytes: 1234, contentType: 'video/mp4' });
+    });
+
     it('eliminarObjeto envía un DeleteObject al bucket y clave indicados', async () => {
       send.mockResolvedValueOnce({});
 
@@ -236,6 +260,28 @@ describe('MinioService', () => {
 
         expect(url.searchParams.get('X-Amz-Expires')).toBe('60');
       });
+    });
+
+    it('obtenerUrlLecturaInterna firma con Garage interno, no con MINIO_PUBLIC_URL', async () => {
+      vi.stubEnv('MINIO_ENDPOINT', 'garage');
+      vi.stubEnv('MINIO_PORT', '3900');
+      vi.stubEnv('MINIO_PUBLIC_URL', 'https://storage.pubtube.example.com');
+      vi.stubEnv('MINIO_ACCESS_KEY', 'test-access-key');
+      vi.stubEnv('MINIO_SECRET_KEY', 'test-secret-key-123');
+      const signer = new MinioService();
+
+      const url = new URL(
+        await signer.obtenerUrlLecturaInterna(
+          'videos',
+          'id/video.mp4',
+          'video/mp4',
+        ),
+      );
+
+      expect(url.origin).toBe('http://garage:3900');
+      expect(url.pathname).toBe('/videos/id/video.mp4');
+      expect(url.searchParams.get('X-Amz-Expires')).toBe('3600');
+      expect(url.searchParams.get('response-content-type')).toBe('video/mp4');
     });
 
     it('obtenerStorageUrl devuelve una URL s3:// persistente (no prefirmada)', () => {
