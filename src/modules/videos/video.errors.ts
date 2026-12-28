@@ -1,5 +1,16 @@
+import { NotFoundException } from '@nestjs/common';
+
 /** Código SQLSTATE de PostgreSQL para violación de restricción única. */
 const PG_UNIQUE_VIOLATION = '23505';
+
+/** Respuesta uniforme para recursos inexistentes o privados sin acceso. */
+export function contenidoNoEncontrado(): NotFoundException {
+  return new NotFoundException({
+    statusCode: 404,
+    error: 'CONTENT_NOT_FOUND',
+    message: 'Contenido no encontrado',
+  });
+}
 
 /*
   Se lanza cuando el checksum de un contenido ya pertenece a otro video.
@@ -9,6 +20,7 @@ export class ChecksumDuplicadoError extends Error {
   constructor(
     public readonly checksum: string,
     public readonly existingContentId: string,
+    public readonly existingOwnerId: string | null = null,
   ) {
     super(`Ya existe contenido con el checksum ${checksum}`);
     this.name = 'ChecksumDuplicadoError';

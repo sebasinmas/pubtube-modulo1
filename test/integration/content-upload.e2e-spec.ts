@@ -4,12 +4,13 @@ import request from 'supertest';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
-import { EventEmitter2 } from '@nestjs/event-emitter';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { eq } from 'drizzle-orm';
 import { AppModule } from '../../src/app.module.js';
 import { videos } from '../../src/db/schema.js';
 import type { DrizzleDb } from '../../src/db/types.js';
-import type { EventEnvelope } from '../../src/infrastructure/messaging/event-envelope.js';
+import { escucharEventos, type Escucha } from './helpers/eventos.js';
+import { iniciarM3AuthDePrueba } from './helpers/m3-auth.js';
 
 /*
   Integración real de US-A1: sin mocks. Levanta la app de Nest completa
@@ -23,45 +24,37 @@ import type { EventEnvelope } from '../../src/infrastructure/messaging/event-env
   Usa un buffer en memoria, no depende de YouTube ni de la red externa.
  */
 
-function esperarEvento<T = unknown>(
-  emitter: EventEmitter2,
-  eventType: string,
-  timeoutMs = 5000,
-): Promise<EventEnvelope<T>> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error(`Timeout esperando el evento "${eventType}"`)),
-      timeoutMs,
-    );
-    emitter.once(eventType, (envelope: EventEnvelope<T>) => {
-      clearTimeout(timer);
-      resolve(envelope);
-    });
-  });
-}
-
 describe('POST /api/content — flujo real de subida (US-A1)', () => {
+  const OWNER_ID = '11111111-1111-4111-8111-111111111111';
   let app: INestApplication;
   let db: DrizzleDb;
-  let eventEmitter: EventEmitter2;
+  let escucha: Escucha;
+  let m3Auth: Awaited<ReturnType<typeof iniciarM3AuthDePrueba>> | undefined;
 
   beforeAll(async () => {
+    m3Auth = await iniciarM3AuthDePrueba({ [OWNER_ID]: OWNER_ID });
+    escucha = await escucharEventos();
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
 
     app = moduleRef.createNestApplication();
+    app.use(((request: Request, _response: Response, next: NextFunction) => {
+      request.headers.authorization ??= `Bearer ${OWNER_ID}`;
+      next();
+    }) as RequestHandler);
     await app.init();
 
     db = app.get('DATABASE_CONNECTION');
-    eventEmitter = app.get(EventEmitter2);
   }, 30_000);
 
   afterAll(async () => {
     await app?.close();
+    await escucha?.cerrar();
+    await m3Auth?.cerrar();
   });
 
-  it('sube un archivo de 1MB, lo persiste en "borrador" y publica video.uploaded con el envelope completo', async () => {
+  it('sube un archivo de 1MB, lo persiste en "borrador" y publica m1.video.uploaded en RabbitMQ con el envelope completo', async () => {
     // Bytes aleatorios: con el índice único de checksum (US-A5) un contenido
     // fijo daría 409 al re-ejecutar la suite contra la misma base.
     const contenidoFalso = randomBytes(1024 * 1024);
@@ -69,8 +62,6 @@ describe('POST /api/content — flujo real de subida (US-A1)', () => {
       .update(contenidoFalso)
       .digest('hex');
     const correlationId = randomUUID();
-
-    const eventoPromise = esperarEvento(eventEmitter, 'video.uploaded');
 
     const initRes = await request(app.getHttpServer())
       .post('/api/content/init')
@@ -106,23 +97,37 @@ describe('POST /api/content — flujo real de subida (US-A1)', () => {
     expect(completeRes.body.contentId).toBe(uploadSessionId);
     expect(completeRes.body.checksumSha256).toBe(checksumEsperado);
 
-    const envelope = await eventoPromise;
-    expect(envelope).toMatchObject({
-      type: 'video.uploaded',
-      version: 1,
+    const [{ routingKey, properties, envelope }] =
+      await escucha.esperar(uploadSessionId);
+    expect(routingKey).toBe('m1.video.uploaded');
+    expect(properties).toMatchObject({
+      messageId: envelope.id,
       correlationId,
-      source: 'module1-content',
+      deliveryMode: 2,
+      contentType: 'application/json',
+      contentEncoding: 'utf-8',
+      type: 'm1.video.uploaded',
+      appId: 'module-1',
+    });
+    expect(envelope).toMatchObject({
+      type: 'm1.video.uploaded',
+      version: 2,
+      correlationId,
+      causationId: null,
+      source: 'module-1',
       payload: {
         contentId: uploadSessionId,
+        ownerId: OWNER_ID,
         checksum: checksumEsperado,
         storageUrl: `s3://${process.env.MINIO_BUCKET_CONTENT ?? 'videos'}/${uploadSessionId}/integration-test.mp4`,
         sizeBytes: contenidoFalso.length,
-        checksumSha256: checksumEsperado,
       },
     });
     expect(envelope.id).toBeTruthy();
-    expect(envelope.causationId).toBeTruthy();
+    expect(envelope.causationId).toBeNull();
     expect(envelope.timestamp).toBeTruthy();
+    expect(envelope.payload).not.toHaveProperty('sessionId');
+    expect(envelope.payload).not.toHaveProperty('checksumSha256');
 
     const [row] = await db
       .select()
@@ -131,6 +136,7 @@ describe('POST /api/content — flujo real de subida (US-A1)', () => {
 
     expect(row).toBeTruthy();
     expect(row.status).toBe('borrador');
+    expect(row.owner_id).toBe(OWNER_ID);
     expect(row.size_bytes).toBe(contenidoFalso.length);
     expect(row.checksum_sha256).toBe(checksumEsperado);
   }, 30_000);

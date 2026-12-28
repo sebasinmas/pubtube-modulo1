@@ -5,6 +5,7 @@ import {
   CompleteMultipartUploadCommand,
   ListPartsCommand,
   UploadPartCommand,
+  PutObjectCommand,
   GetObjectCommand,
   DeleteObjectCommand,
   HeadObjectCommand,
@@ -20,11 +21,13 @@ import type { Readable } from 'node:stream';
 export class MinioService {
   private readonly logger = new Logger(MinioService.name);
   public readonly client: S3Client;
+  private readonly presignClient: S3Client;
 
   constructor() {
     const protocol = process.env.MINIO_USE_SSL === 'true' ? 'https' : 'http';
     const port = process.env.MINIO_PORT || process.env.MINIO_API_PORT || '9000';
-    const endpoint = `${protocol}://${process.env.MINIO_ENDPOINT || 'localhost'}:${port}`;
+    const host = process.env.MINIO_ENDPOINT || 'localhost';
+    const endpoint = `${protocol}://${host}:${port}`;
 
     this.client = new S3Client({
       endpoint,
@@ -35,6 +38,44 @@ export class MinioService {
       },
       forcePathStyle: true,
     });
+
+    const rawPublicUrl = process.env.MINIO_PUBLIC_URL?.trim();
+    const publicUrl = rawPublicUrl ? rawPublicUrl.replace(/\/+$/, '') : '';
+    if (publicUrl) {
+      let parsed: URL;
+      try {
+        parsed = new URL(publicUrl);
+      } catch {
+        throw new Error(
+          `MINIO_PUBLIC_URL inválida ("${rawPublicUrl}"): debe ser una URL http:// o https:// válida`,
+        );
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error(
+          `MINIO_PUBLIC_URL inválida ("${rawPublicUrl}"): solo se admite http:// o https://`,
+        );
+      }
+      this.presignClient = new S3Client({
+        endpoint: publicUrl,
+        region: 'us-east-1',
+        credentials: {
+          accessKeyId: process.env.MINIO_ACCESS_KEY || 'minioadmin',
+          secretAccessKey: process.env.MINIO_SECRET_KEY || 'minioadmin',
+        },
+        forcePathStyle: true,
+      });
+    } else {
+      if (
+        process.env.NODE_ENV === 'production' ||
+        host === 'garage' ||
+        host === 'minio'
+      ) {
+        this.logger.warn(
+          `MINIO_PUBLIC_URL no está configurada; las URLs prefirmadas usarán el endpoint interno "${endpoint}" y pueden ser inaccesibles desde el navegador.`,
+        );
+      }
+      this.presignClient = this.client;
+    }
 
     this.logger.log('Cliente S3/MinIO inicializado correctamente.');
   }
@@ -54,7 +95,7 @@ export class MinioService {
         PartNumber: partNumber,
       });
 
-      return await getSignedUrl(this.client, command, {
+      return await getSignedUrl(this.presignClient, command, {
         expiresIn: expiryInSeconds,
       });
     } catch (error) {
@@ -63,10 +104,14 @@ export class MinioService {
     }
   }
 
-  async createMultipartUpload(objectName: string): Promise<string> {
+  async createMultipartUpload(
+    objectName: string,
+    contentType?: string,
+  ): Promise<string> {
     const command = new CreateMultipartUploadCommand({
       Bucket: process.env.MINIO_BUCKET_CONTENT!,
       Key: objectName,
+      ...(contentType ? { ContentType: contentType } : {}),
     });
 
     const response = await this.client.send(command);
@@ -139,10 +184,21 @@ export class MinioService {
     Tamaño real en bytes del objeto ensamblado (HeadObject, sin descargarlo).
   */
   async obtenerTamanoObjeto(bucket: string, object: string): Promise<number> {
+    const info = await this.obtenerMetadatosObjeto(bucket, object);
+    return info.sizeBytes;
+  }
+
+  async obtenerMetadatosObjeto(
+    bucket: string,
+    object: string,
+  ): Promise<{ sizeBytes: number; contentType?: string }> {
     const response = await this.client.send(
       new HeadObjectCommand({ Bucket: bucket, Key: object }),
     );
-    return response.ContentLength ?? 0;
+    return {
+      sizeBytes: response.ContentLength ?? 0,
+      ...(response.ContentType ? { contentType: response.ContentType } : {}),
+    };
   }
 
   /*
@@ -174,7 +230,61 @@ export class MinioService {
   }
 
   /*
-    URL persistente del objeto para el contrato video.uploaded. Se usa el
+    Sube un objeto pequeño de una sola vez (miniaturas). Para videos se sigue
+    usando el multipart con URLs prefirmadas.
+  */
+  async subirObjeto(
+    bucket: string,
+    object: string,
+    body: Buffer,
+    contentType: string,
+  ): Promise<void> {
+    await this.client.send(
+      new PutObjectCommand({
+        Bucket: bucket,
+        Key: object,
+        Body: body,
+        ContentType: contentType,
+      }),
+    );
+  }
+
+  /*
+    URL prefirmada de lectura de corta duración. La usará ffmpeg para extraer
+    un frame sin descargar el video completo.
+  */
+  async obtenerUrlLectura(
+    bucket: string,
+    object: string,
+    expiryInSeconds: number = 300,
+  ): Promise<string> {
+    return getSignedUrl(
+      this.presignClient,
+      new GetObjectCommand({ Bucket: bucket, Key: object }),
+      { expiresIn: expiryInSeconds },
+    );
+  }
+
+  /** URL de descarga firmada con el endpoint S3 interno usado por la API. */
+  async obtenerUrlLecturaInterna(
+    bucket: string,
+    object: string,
+    contentType: string,
+    expiryInSeconds: number = 3600,
+  ): Promise<string> {
+    return getSignedUrl(
+      this.client,
+      new GetObjectCommand({
+        Bucket: bucket,
+        Key: object,
+        ResponseContentType: contentType,
+      }),
+      { expiresIn: expiryInSeconds },
+    );
+  }
+
+  /*
+    URL persistente del objeto para el contrato m1.video.uploaded. Se usa el
     esquema s3:// (bucket + key) en vez de una URL HTTP: no caduca como una
     prefirmada y no depende del endpoint con el que se firmó la API.
   */

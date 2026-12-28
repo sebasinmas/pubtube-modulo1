@@ -1,0 +1,15 @@
+# Integración con M2/M4: conecta la API a la red donde vive RabbitMQ.
+#   docker compose -f docker-compose.yml -f docker-compose.integration.yml up -d --build
+# La red debe existir (la crea el core, o: docker network create pubtube-network)
+# y no se debe usar a la vez el perfil "broker".
+
+services:
+  module1-content:
+    networks:
+      - module1-net
+      - pubtube-broker
+
+networks:
+  pubtube-broker:
+    external: true
+    name: ${RABBITMQ_NETWORK:-pubtube-network}

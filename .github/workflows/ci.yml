@@ -8,10 +8,13 @@ on:
     types: [opened, synchronize, reopened]
   workflow_dispatch:
 
-# Cancela ejecuciones anteriores del mismo branch/PR para ahorrar minutos de cómputo en GitHub
+# La promoción de develop tiene su propia cola y no debe cancelarse al recibir un push.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.run_id || 'checks' }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 env:
   NODE_VERSION: '26'
@@ -19,12 +22,11 @@ env:
 
 jobs:
   # ──────────────────────────────────────────────────────────────────────────
-  # JOB 1: Calidad de Código y Build (Unificado para mínimo cómputo)
+  # JOB 1: Calidad de Código y Pruebas Unitarias
   # Corre en 1 solo runner para develop, main y PRs (~30-40s).
-  # Evita inicializar múltiples VMs redundantes y reutiliza la misma instalación.
   # ──────────────────────────────────────────────────────────────────────────
   quality-and-build:
-    name: 📦 Quality & Build
+    name: 📦 Quality & Tests
     runs-on: ubuntu-24.04
 
     steps:
@@ -67,16 +69,17 @@ jobs:
         run: pnpm run build
 
   # ──────────────────────────────────────────────────────────────────────────
-  # JOB 2: Tests de Integración (Docker Compose tmpfs + Drizzle + Vitest E2E)
-  # Solo se ejecuta antes de mergear/aceptar hacia main (PRs o push a main).
-  # En ramas de desarrollo (develop) no se ejecuta para evitar sobrecosto de cómputo.
-  # Requiere que quality-and-build haya pasado previamente (fail-fast).
+  # JOB 2: Tests de Integración Interna (PostgreSQL + Garage en memoria + E2E)
+  # También es obligatoria antes de publicar desde develop.
   # ──────────────────────────────────────────────────────────────────────────
   integration-tests:
     name: 🧪 Integration Tests (Required for main)
     runs-on: ubuntu-24.04
     needs: quality-and-build
-    if: github.base_ref == 'main' || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    if: >-
+      github.base_ref == 'main' || github.ref == 'refs/heads/main' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/develop')
 
     steps:
       - name: Checkout código fuente
@@ -99,3 +102,411 @@ jobs:
       - name: 🧪 Ejecutar suite de integración (PostgreSQL + Garage en memoria + E2E)
         run: pnpm run test:integration
 
+  # ──────────────────────────────────────────────────────────────────────────
+  # JOB 3: Integración con Gateway (M4), en paralelo con la integración interna.
+  # ──────────────────────────────────────────────────────────────────────────
+  gateway-integration:
+    name: 🌐 Gateway Integration & Publish
+    runs-on: ubuntu-latest
+    needs: quality-and-build
+    env:
+      MODULE_SLOT: ${{ vars.MODULE_SLOT || '1' }}
+      MODULE_PORT: ${{ vars.MODULE_PORT || '8000' }}
+      GATEWAY_SMOKE_PATH: ${{ vars.GATEWAY_SMOKE_PATH || '' }}
+      JWT_SECRET: module-ci-only-secret-change-this-value
+
+    steps:
+      - name: Checkout module
+        uses: actions/checkout@v4
+
+      - name: Validate module integration settings
+        id: settings
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$MODULE_SLOT" =~ ^[123]$ ]]; then
+            printf 'MODULE_SLOT must be 1, 2, or 3.\n' >&2
+            exit 1
+          fi
+          if [[ ! "$MODULE_PORT" =~ ^[0-9]+$ ]] || (( MODULE_PORT < 1 || MODULE_PORT > 65535 )); then
+            printf 'MODULE_PORT must be between 1 and 65535.\n' >&2
+            exit 1
+          fi
+          smoke_path="$GATEWAY_SMOKE_PATH"
+          case "$MODULE_SLOT" in
+            1) health_smoke_path=/api/content/health ;;
+            2) health_smoke_path=/api/events/health ;;
+            3) health_smoke_path=/api/publish/health ;;
+          esac
+          if [[ -z "$smoke_path" ]]; then
+            smoke_path="$health_smoke_path"
+          fi
+          if [[ ! "$smoke_path" =~ ^/[A-Za-z0-9._~/%-]+$ ]]; then
+            printf 'GATEWAY_SMOKE_PATH must be an absolute URL path.\n' >&2
+            exit 1
+          fi
+          printf 'smoke_path=%s\n' "$smoke_path" >> "$GITHUB_OUTPUT"
+          printf 'health_smoke_path=%s\n' "$health_smoke_path" >> "$GITHUB_OUTPUT"
+
+      - name: Build module image
+        run: |
+          docker build \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --tag pubtube-module-under-test:ci .
+
+      - name: Pull Gateway image
+        run: docker pull ghcr.io/tilininsano312/pubtube-mod4:develop
+
+      - name: Create integration network
+        run: docker network create module-gateway-integration
+
+      - name: Start module container
+        shell: bash
+        run: |
+          set -euo pipefail
+          # La API exige configuración de RabbitMQ para arrancar; aquí no hay
+          # broker, así que los valores son desechables.
+          docker run --detach \
+            --env RABBITMQ_HOST=rabbitmq-ausente \
+            --env RABBITMQ_USER=ci \
+            --env "RABBITMQ_PASSWORD=$(openssl rand -hex 16)" \
+            --name module-under-test \
+            --network module-gateway-integration \
+            --network-alias module-under-test \
+            --env "PORT=$MODULE_PORT" \
+            pubtube-module-under-test:ci
+
+      - name: Start Gateway container
+        shell: bash
+        run: |
+          set -euo pipefail
+          gateway_env=(
+            --env GATEWAY_PORT=8000
+            --env "JWT_SECRET=$JWT_SECRET"
+            --env JWT_ALGORITHM=HS256
+          )
+          gateway_env+=(--env "MODULE${MODULE_SLOT}_URL=http://module-under-test:$MODULE_PORT")
+
+          docker run --detach \
+            --name gateway-under-test \
+            --network module-gateway-integration \
+            --publish 8000:8000 \
+            "${gateway_env[@]}" \
+            ghcr.io/tilininsano312/pubtube-mod4:develop
+
+      - name: Wait for module and Gateway health
+        env:
+          GATEWAY_SMOKE_PATH: ${{ steps.settings.outputs.smoke_path }}
+          GATEWAY_HEALTH_SMOKE_PATH: ${{ steps.settings.outputs.health_smoke_path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gateway_ready=false
+          for attempt in $(seq 1 45); do
+            if curl --fail --silent \
+              http://127.0.0.1:8000/api/health --output /dev/null 2>/dev/null; then
+              gateway_ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$gateway_ready" != true ]]; then
+            printf 'Gateway did not become healthy in time.\n' >&2
+            exit 1
+          fi
+
+          token="$(docker exec gateway-under-test python -c \
+            'import os,time,jwt; print(jwt.encode({"sub":"module-ci","user_id":"module-ci","role":"admin","exp":int(time.time())+300}, os.environ["JWT_SECRET"], algorithm="HS256"))')"
+          healthy=false
+          for attempt in $(seq 1 45); do
+            if curl --fail --silent \
+              --header "Authorization: Bearer $token" \
+              --header "X-Correlation-Id: module-ci-${GITHUB_RUN_ID}" \
+              "http://127.0.0.1:8000$GATEWAY_HEALTH_SMOKE_PATH" --output /dev/null 2>/dev/null; then
+              healthy=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$healthy" != true ]]; then
+            printf 'Module health check did not succeed through the Gateway.\n' >&2
+            exit 1
+          fi
+
+          curl --fail --silent --show-error \
+            --header "Authorization: Bearer $token" \
+            --header "X-Correlation-Id: module-ci-${GITHUB_RUN_ID}" \
+            "http://127.0.0.1:8000$GATEWAY_SMOKE_PATH" --output /dev/null
+
+      - name: Show containers and logs on failure
+        if: failure()
+        run: |
+          docker ps -a || true
+          docker logs module-under-test || true
+          docker logs gateway-under-test || true
+
+      - name: Clean up integration containers
+        if: always()
+        run: |
+          docker rm --force module-under-test gateway-under-test || true
+          docker network rm module-gateway-integration || true
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # JOB 4: Compilación nativa multi-arquitectura (amd64 + arm64 sin QEMU)
+  # Compila cada arquitectura en su runner nativo para evitar el SIGILL de QEMU
+  # al ejecutar Node 26 / pnpm bajo emulación arm64.
+  # ──────────────────────────────────────────────────────────────────────────
+  publish-arch:
+    name: 🏗️ Build & Push (${{ matrix.platform }})
+    needs: [integration-tests, gateway-integration]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.repository == 'sebasinmas/pubtube-modulo1'
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix: &native-platforms
+        include:
+          - platform: linux/amd64
+            safe_platform: linux-amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            safe_platform: linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - name: Checkout código fuente
+        uses: actions/checkout@v4
+
+      - name: Preparar nombre de imagen en minúsculas
+        id: image
+        shell: bash
+        run: printf 'name=ghcr.io/%s\n' "${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Compilar y publicar por digest (${{ matrix.platform }})
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          outputs: type=image,name=${{ steps.image.outputs.name }},push=true,push-by-digest=true,name-canonical=true
+
+      - name: Guardar digest (${{ matrix.safe_platform }})
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SAFE_PLATFORM: ${{ matrix.safe_platform }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            printf 'Digest inválido para %s.\n' "$SAFE_PLATFORM" >&2
+            exit 1
+          fi
+          mkdir -p /tmp/digests
+          printf '%s\n' "$DIGEST" > "/tmp/digests/$SAFE_PLATFORM"
+
+      - name: Subir digest (${{ matrix.safe_platform }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.safe_platform }}
+          path: /tmp/digests/${{ matrix.safe_platform }}
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  # ──────────────────────────────────────────────────────────────────────────
+  # JOB 5: Manifiesto candidato en GHCR, aislado por ejecución e intento
+  # ──────────────────────────────────────────────────────────────────────────
+  publish-manifest:
+    name: 📦 Publish Multi-Arch Manifest (GHCR)
+    needs: publish-arch
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    outputs:
+      image: ${{ steps.index.outputs.image }}
+      digest: ${{ steps.index.outputs.digest }}
+
+    steps:
+      - name: Descargar digests compilados
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digest-*
+          merge-multiple: true
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Publicar y verificar el manifiesto candidato
+        id: index
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          candidate="$image:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          sources=()
+          for platform in linux-amd64 linux-arm64; do
+            digest="$(cat "/tmp/digests/$platform")"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            sources+=("$image@$digest")
+          done
+          docker buildx imagetools create --metadata-file "$RUNNER_TEMP/index.json" \
+            -t "$candidate" "${sources[@]}"
+          digest="$(jq -er '."containerimage.descriptor".digest' "$RUNNER_TEMP/index.json")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker buildx imagetools inspect --raw "$candidate" > "$RUNNER_TEMP/index.raw"
+          [[ "sha256:$(sha256sum "$RUNNER_TEMP/index.raw" | cut -d ' ' -f1)" == "$digest" ]]
+          jq -e '[.manifests[].platform | select(.os == "linux") | .architecture]
+            | sort == ["amd64", "arm64"]' "$RUNNER_TEMP/index.raw"
+          printf 'image=%s\ndigest=%s\n' "$image" "$digest" >> "$GITHUB_OUTPUT"
+
+  smoke-image:
+    name: 🧪 Smoke de GHCR (${{ matrix.platform }})
+    needs: publish-manifest
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix: *native-platforms
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: m1-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Descargar por digest y verificar metadatos
+        env:
+          IMAGE_REF: ${{ needs.publish-manifest.outputs.image }}@${{ needs.publish-manifest.outputs.digest }}
+          PLATFORM: ${{ matrix.platform }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull --platform "$PLATFORM" "$IMAGE_REF"
+          docker image inspect "$IMAGE_REF" | jq -e \
+            --arg ref "$IMAGE_REF" --arg platform "$PLATFORM" --arg sha "$GITHUB_SHA" \
+            --arg source "https://github.com/$GITHUB_REPOSITORY" '
+            length == 1 and (.[0] |
+              (.Os + "/" + .Architecture) == $platform and
+              (.RepoDigests | index($ref) != null) and
+              .Config.Labels["org.opencontainers.image.revision"] == $sha and
+              .Config.Labels["org.opencontainers.image.source"] == $source)'
+
+      - name: Arrancar dependencias, migrar y comprobar salud HTTP
+        env:
+          IMAGE_REF: ${{ needs.publish-manifest.outputs.image }}@${{ needs.publish-manifest.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          compose=(docker compose -f docker-compose.test.yml --env-file .env.test)
+          "${compose[@]}" up -d --wait --wait-timeout 120
+          "${compose[@]}" run --rm --build garage-setup-test
+          pnpm exec dotenvx run -f .env.test -- pnpm run db:migrate
+          docker run -d --init --pull never --name "$COMPOSE_PROJECT_NAME" \
+            --network "${COMPOSE_PROJECT_NAME}_module1-test-net" -p 127.0.0.1::8000 \
+            --env-file .env.test -e PORT=8000 \
+            -e DATABASE_URL= -e POSTGRES_HOST=db-test -e POSTGRES_PORT=5432 \
+            -e MINIO_ENDPOINT=garage-test -e MINIO_PORT=3900 \
+            -e RABBITMQ_HOST=rabbitmq-test -e RABBITMQ_PORT=5672 "$IMAGE_REF"
+          address="$(docker port "$COMPOSE_PROJECT_NAME" 8000/tcp)"
+          for attempt in {1..30}; do
+            if curl -fsS --max-time 3 "http://$address/api/content/health" |
+              jq -e '.status == "ok" and .service == "pubtube-modulo1" and .rabbitmq == "up"'; then
+              exit 0
+            fi
+            sleep 2
+          done
+          printf 'Falló el healthcheck HTTP de %s.\n' "$IMAGE_REF" >&2
+          exit 1
+
+      - name: Mostrar logs ante un fallo
+        if: failure()
+        run: |
+          docker logs "$COMPOSE_PROJECT_NAME" || true
+          docker compose -f docker-compose.test.yml --env-file .env.test logs
+
+      - name: Limpiar contenedor, dependencias y red
+        if: always()
+        run: |
+          docker rm -f "$COMPOSE_PROJECT_NAME" || true
+          docker compose -f docker-compose.test.yml --env-file .env.test --profile setup down -v
+
+  promote-develop:
+    name: 📦 Promover manifiesto validado a develop
+    needs: [publish-manifest, smoke-image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: ghcr-pubtube-modulo1-develop
+      queue: max
+
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Promover solo la revisión vigente y comprobar el digest final
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ needs.publish-manifest.outputs.image }}
+          DIGEST: ${{ needs.publish-manifest.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          head="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/develop" --jq '.object.sha')"
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            printf 'develop avanzó a %s. Se omitió la promoción de %s.\n' "$head" "$GITHUB_SHA" >&2
+            exit 1
+          fi
+          docker buildx imagetools create -t "$IMAGE:develop" "$IMAGE@$DIGEST"
+          digest="$(docker buildx imagetools inspect --raw "$IMAGE:develop" | sha256sum | cut -d ' ' -f1)"
+          [[ "sha256:$digest" == "$DIGEST" ]]
+          printf 'Imagen validada: %s@%s\n\nRevisión OCI: %s\n' \
+            "$IMAGE" "$DIGEST" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

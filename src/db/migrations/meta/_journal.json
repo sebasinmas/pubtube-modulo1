@@ -6,35 +6,28 @@
       "idx": 0,
       "version": "7",
       "when": 1788910536131,
-      "tag": "0000_amused_gauntlet",
+      "tag": "0000_initial_schema",
       "breakpoints": true
     },
     {
       "idx": 1,
       "version": "7",
-      "when": 1788930054206,
-      "tag": "0001_naive_patriot",
+      "when": 1796869465829,
+      "tag": "0001_outbox_events",
       "breakpoints": true
     },
     {
       "idx": 2,
       "version": "7",
-      "when": 1789751537840,
-      "tag": "0002_flawless_ma_gnuci",
+      "when": 1797534714998,
+      "tag": "0002_video_schema_repair",
       "breakpoints": true
     },
     {
       "idx": 3,
       "version": "7",
-      "when": 1790627651957,
-      "tag": "0003_us_a5_checksum_unico",
-      "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "7",
-      "when": 1790801021640,
-      "tag": "0004_borradores_abandonados",
+      "when": 1797621288598,
+      "tag": "0003_hard_human_robot",
       "breakpoints": true
     }
   ]

@@ -1,20 +1,12 @@
 import '@dotenvx/dotenvx/config';
-import {
-  describe,
-  it,
-  expect,
-  beforeAll,
-  afterAll,
-  beforeEach,
-  afterEach,
-} from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import request from 'supertest';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Ajv } from 'ajv';
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
-import { EventEmitter2 } from '@nestjs/event-emitter';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import {
   AbortMultipartUploadCommand,
   HeadObjectCommand,
@@ -22,10 +14,11 @@ import {
 } from '@aws-sdk/client-s3';
 import { eq } from 'drizzle-orm';
 import { AppModule } from '../../src/app.module.js';
-import { videos } from '../../src/db/schema.js';
+import { videos, outboxEvents } from '../../src/db/schema.js';
+import { eventosDelOutbox } from './helpers/eventos.js';
 import type { DrizzleDb } from '../../src/db/types.js';
-import type { EventEnvelope } from '../../src/infrastructure/messaging/event-envelope.js';
 import { MinioService } from '../../src/infrastructure/minio/minio.service.js';
+import { iniciarM3AuthDePrueba } from './helpers/m3-auth.js';
 
 /*
   Integración real de US-A5 (idempotencia por checksum + integridad) contra
@@ -47,39 +40,39 @@ const validarVideoUploaded = new Ajv({ allErrors: true }).compile(
 );
 
 describe('US-A5 — checksum e integridad de carga', () => {
+  const OWNER_ID = '11111111-1111-4111-8111-111111111111';
   let app: INestApplication;
   let db: DrizzleDb;
   let minio: MinioService;
-  let eventEmitter: EventEmitter2;
-  let eventos: EventEnvelope<Record<string, unknown>>[];
-  const registrarEvento = (e: EventEnvelope<Record<string, unknown>>): void => {
-    eventos.push(e);
-  };
+  let m3Auth: Awaited<ReturnType<typeof iniciarM3AuthDePrueba>> | undefined;
+  /** Eventos m1.video.uploaded registrados durante el test en curso. */
+  const eventosRegistrados = () =>
+    eventosDelOutbox(db, { type: 'm1.video.uploaded' });
 
   beforeAll(async () => {
+    m3Auth = await iniciarM3AuthDePrueba({ [OWNER_ID]: OWNER_ID });
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
 
     app = moduleRef.createNestApplication();
+    app.use(((request: Request, _response: Response, next: NextFunction) => {
+      request.headers.authorization ??= `Bearer ${OWNER_ID}`;
+      next();
+    }) as RequestHandler);
     await app.init();
 
     db = app.get('DATABASE_CONNECTION');
     minio = app.get(MinioService);
-    eventEmitter = app.get(EventEmitter2);
   }, 30_000);
 
   afterAll(async () => {
     await app?.close();
+    await m3Auth?.cerrar();
   });
 
-  beforeEach(() => {
-    eventos = [];
-    eventEmitter.on('video.uploaded', registrarEvento);
-  });
-
-  afterEach(() => {
-    eventEmitter.off('video.uploaded', registrarEvento);
+  beforeEach(async () => {
+    await db.delete(outboxEvents);
   });
 
   const server = (): Parameters<typeof request>[0] =>
@@ -151,7 +144,7 @@ describe('US-A5 — checksum e integridad de carga', () => {
     return row ?? null;
   }
 
-  it('checksum nuevo → 201, queda en borrador y publica video.uploaded una vez conforme al esquema', async () => {
+  it('checksum nuevo → 201, queda en borrador y publica m1.video.uploaded una vez conforme al esquema', async () => {
     const contenido = randomBytes(256 * 1024);
     const checksum = sha256(contenido);
     const correlationId = randomUUID();
@@ -178,12 +171,12 @@ describe('US-A5 — checksum e integridad de carga', () => {
       checksum_sha256: checksum,
     });
 
-    expect(eventos).toHaveLength(1);
-    const [evento] = eventos;
+    expect(await eventosRegistrados()).toHaveLength(1);
+    const [evento] = await eventosRegistrados();
     expect(validarVideoUploaded(evento)).toBe(true);
     expect(validarVideoUploaded.errors ?? []).toEqual([]);
     expect(evento).toMatchObject({
-      type: 'video.uploaded',
+      type: 'm1.video.uploaded',
       correlationId,
       payload: {
         contentId: uploadSessionId,
@@ -229,7 +222,7 @@ describe('US-A5 — checksum e integridad de carga', () => {
     });
     expect(await objetoExiste(objectKey)).toBe(false);
     expect(await fila(uploadSessionId)).toBeNull();
-    expect(eventos).toHaveLength(0);
+    expect(await eventosRegistrados()).toHaveLength(0);
   }, 30_000);
 
   it('dos cargas concurrentes del mismo archivo → exactamente una 200 y una 409, sin huérfanos', async () => {
@@ -265,8 +258,11 @@ describe('US-A5 — checksum e integridad de carga', () => {
     expect(await objetoExiste(`${ganadora}/clase1.mp4`)).toBe(true);
     expect(await objetoExiste(`${perdedora}/clase1.mp4`)).toBe(false);
 
-    expect(eventos).toHaveLength(1);
-    expect(eventos[0].payload).toMatchObject({ contentId: ganadora, checksum });
+    expect(await eventosRegistrados()).toHaveLength(1);
+    expect((await eventosRegistrados())[0].payload).toMatchObject({
+      contentId: ganadora,
+      checksum,
+    });
   }, 30_000);
 
   it('subida en curso: si otra carga del mismo archivo se completa, la siguiente parte responde 409 y libera todo', async () => {
@@ -298,7 +294,7 @@ describe('US-A5 — checksum e integridad de carga', () => {
     expect(await multipartAbierto(b)).toBe(false);
     expect(await fila(b)).toBeNull();
     await request(server()).get(`/api/content/upload/${b}/status`).expect(404);
-    expect(eventos).toHaveLength(1);
+    expect(await eventosRegistrados()).toHaveLength(1);
   }, 30_000);
 
   it('multipart abortado en el storage (lifecycle): status y complete responden 410 y eliminan la sesión', async () => {
@@ -335,7 +331,7 @@ describe('US-A5 — checksum e integridad de carga', () => {
     await completar(id2, etag2).expect(410);
     expect(await fila(id2)).toBeNull();
     expect(etag).toBeTruthy();
-    expect(eventos).toHaveLength(0);
+    expect(await eventosRegistrados()).toHaveLength(0);
   }, 30_000);
 
   it('complete repetido sobre una sesión ya completada → 200 idéntico, un solo evento', async () => {
@@ -348,7 +344,7 @@ describe('US-A5 — checksum e integridad de carga', () => {
     const segundo = await completar(id, etag).expect(200);
 
     expect(segundo.body).toEqual(primero.body);
-    expect(eventos).toHaveLength(1);
+    expect(await eventosRegistrados()).toHaveLength(1);
   }, 30_000);
 
   it('tamaño real distinto de sizeBytes → 422 SIZE_MISMATCH, objeto y sesión eliminados', async () => {
@@ -375,7 +371,7 @@ describe('US-A5 — checksum e integridad de carga', () => {
     });
     expect(await objetoExiste(key)).toBe(false);
     expect(await fila(id)).toBeNull();
-    expect(eventos).toHaveLength(0);
+    expect(await eventosRegistrados()).toHaveLength(0);
   }, 30_000);
 
   it.each([

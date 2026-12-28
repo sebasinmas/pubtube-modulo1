@@ -1,0 +1,76 @@
+{
+  "title": "VideoPublishedEvent",
+  "description": "Evento emitido cuando un video programado pasa a publicado.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+      "description": "Identificador único UUID del evento (clave de idempotencia del bus)."
+    },
+    "type": {
+      "type": "string",
+      "const": "m1.video.published",
+      "description": "Routing key / tipo de evento."
+    },
+    "version": {
+      "type": "integer",
+      "description": "Versión del esquema del payload."
+    },
+    "timestamp": {
+      "type": "string",
+      "description": "Momento de emisión del evento en ISO-8601 UTC."
+    },
+    "correlationId": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+      "description": "UUID que agrupa todos los eventos de un mismo flujo."
+    },
+    "causationId": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+      "description": "UUID del evento padre que causó este evento, o null si es evento raíz."
+    },
+    "source": {
+      "type": "string",
+      "const": "module-1",
+      "description": "Módulo emisor canónico."
+    },
+    "payload": {
+      "type": "object",
+      "properties": {
+        "contentId": {
+          "type": "string",
+          "description": "ID único del contenido."
+        },
+        "youtubeUrl": {
+          "type": "string",
+          "description": "URL del video en YouTube."
+        },
+        "youtubeVideoId": {
+          "type": "string",
+          "description": "Identificador del video en YouTube."
+        },
+        "scheduledAt": {
+          "type": ["string", "null"],
+          "description": "Fecha programada de publicación."
+        },
+        "publishedAt": {
+          "type": "string",
+          "description": "Momento en que pasó a publicado en ISO-8601 UTC."
+        }
+      },
+      "required": ["contentId", "youtubeUrl", "publishedAt"]
+    }
+  },
+  "required": [
+    "id",
+    "type",
+    "version",
+    "timestamp",
+    "correlationId",
+    "causationId",
+    "source",
+    "payload"
+  ]
+}

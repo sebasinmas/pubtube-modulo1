@@ -20,15 +20,16 @@ function borrador(id: string): VideoRow {
   return {
     id,
     status: 'borrador',
-    metadata: null,
     scheduled_at: null,
     youtube_url: null,
+    thumbnail_url: null,
     filename: 'clase.mp4',
     object_key: `${id}/clase.mp4`,
     minio_upload_id: `upload-${id}`,
     size_bytes: 1024,
     checksum_sha256: null,
     checksum_declarado: null,
+    owner_id: null,
     created_at: new Date(0),
   };
 }

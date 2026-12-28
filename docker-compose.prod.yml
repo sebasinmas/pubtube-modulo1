@@ -21,6 +21,8 @@ services:
       dockerfile: Dockerfile
       target: production
     container_name: module1-content-prod
+    # Node no debe ser PID 1: así termina en cuanto cierra la mensajería.
+    init: true
     restart: always
     ports:
       - '${API_PORT:-8000}:8000'
@@ -28,8 +30,11 @@ services:
       NODE_ENV: production
       PORT: '8000'
       DATABASE_URL: postgresql://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:?}
+      M3_AUTH_BASE_URL: ${M3_AUTH_BASE_URL:?M3_AUTH_BASE_URL required}
       MINIO_ENDPOINT: garage
       MINIO_PORT: '3900'
+      # URL pública accesible por el navegador para firmar PUT/GET prefirmados (HTTPS en producción).
+      MINIO_PUBLIC_URL: ${MINIO_PUBLIC_URL:-}
       MINIO_USE_SSL: '${MINIO_USE_SSL:-false}'
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?}
@@ -37,6 +42,15 @@ services:
       MINIO_BUCKET_THUMBNAILS: ${MINIO_BUCKET_THUMBNAILS:-thumbnails}
       AWS_REQUEST_CHECKSUM_CALCULATION: WHEN_REQUIRED
       AWS_RESPONSE_CHECKSUM_VALIDATION: WHEN_REQUIRED
+      MAX_UPLOAD_SIZE_BYTES: ${MAX_UPLOAD_SIZE_BYTES:-2147483648}
+      MAX_THUMBNAIL_SIZE_BYTES: ${MAX_THUMBNAIL_SIZE_BYTES:-2097152}
+      BORRADOR_ABANDONADO_DIAS: ${BORRADOR_ABANDONADO_DIAS:-8}
+      RABBITMQ_HOST: ${RABBITMQ_DOCKER_HOST:-rabbitmq}
+      RABBITMQ_PORT: ${RABBITMQ_PORT:-5672}
+      RABBITMQ_VHOST: ${RABBITMQ_VHOST:-/}
+      RABBITMQ_USER: ${RABBITMQ_USER:?}
+      RABBITMQ_PASS: ${RABBITMQ_PASS:-${RABBITMQ_PASSWORD:?}}
+      RABBITMQ_EXCHANGE: ${RABBITMQ_EXCHANGE:-pubtube.events}
     depends_on:
       db:
         condition: service_healthy
@@ -46,6 +60,7 @@ services:
         condition: service_completed_successfully
     networks:
       - module1-prod-net
+      - pubtube-broker
     logging: *default-logging
 
   # ─────────────────────────────────────────────
@@ -66,6 +81,7 @@ services:
         condition: service_healthy
     networks:
       - module1-prod-net
+      - pubtube-broker
     logging: *default-logging
 
   # ─────────────────────────────────────────────
@@ -120,6 +136,8 @@ services:
       start_period: 10s
     networks:
       - module1-prod-net
+      # M3 consume las URL firmadas `http://garage:3900` por esta red compartida.
+      - pubtube-broker
     logging: *default-logging
 
   # ─────────────────────────────────────────────
@@ -158,3 +176,7 @@ volumes:
 networks:
   module1-prod-net:
     driver: bridge
+  # Red del broker (M2/core): debe existir antes de levantar el stack.
+  pubtube-broker:
+    external: true
+    name: ${RABBITMQ_NETWORK:-pubtube-network}

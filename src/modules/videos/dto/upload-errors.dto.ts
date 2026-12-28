@@ -13,8 +13,9 @@ export class DuplicateContentErrorDto {
   @ApiProperty({
     description: 'ID del contenido que ya tiene ese checksum',
     format: 'uuid',
+    required: false,
   })
-  existingContentId: string;
+  existingContentId?: string;
 }
 
 export class IntegrityCheckFailedErrorDto {

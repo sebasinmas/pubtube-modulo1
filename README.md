@@ -16,11 +16,14 @@ Sus responsabilidades abarcan desde la ingesta de los archivos multimedia hasta 
 
 > **Nota:** Esto se actualizará a medida que avancen los Sprints del proyecto.
 
-| Historia                      | Estado                   | Descripción                                                                                                                                                                                                                  |
-| ----------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **US-A1: Carga resumible**    | ✅ Expuesta vía HTTP     | Subida por partes (S3 Multipart) con URLs prefirmadas, consulta de progreso y cálculo de checksum SHA-256 al completar.                                                                                                      |
-| **US-A5: Anti-duplicados**    | ✅ Expuesta vía HTTP     | `checksum` SHA-256 opcional en `init` (409 "Este video ya existe en el catálogo"; también detiene subidas en curso), verificación de integridad al completar (422 si difiere) e índice único global sobre `checksum_sha256`. |
-| **US-A4: Máquina de estados** | 🟡 Solo capa de servicio | Transiciones `borrador → listo → programado` en `VideoStateService` (aún sin endpoints HTTP). El paso `programado → publicado` lo realiza un cron job cada 5 minutos.                                                        |
+| Historia                                   | Estado                   | Descripción                                                                                                                                                                                                                  |
+| ------------------------------------------ | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **US-A1: Carga resumible**                 | ✅ Expuesta vía HTTP     | Subida por partes (S3 Multipart) con URLs prefirmadas, consulta de progreso y cálculo de checksum SHA-256 al completar; `GET /api/content/:id/download-url` entrega a M3 una URL de descarga interna por 1 hora.          |
+| **US-A2: Metadatos versionados**           | ✅ Expuesta vía HTTP     | `PUT /api/content/:id/metadata`, `GET /api/content/:id`, `GET /api/content/:id/history` (estado actual e historial inmutable), `GET /api/content/:id/metadata` y evento `m1.metadata.updated`.                                  |
+| **US-A3: Miniatura del contenido**         | ✅ Expuesta vía HTTP     | `POST /api/content/:id/thumbnail`, validación jpg/png y tamaño configurable en Garage.                                                                                                                                       |
+| **US-A4: Máquina de estados**              | 🟡 Parcial               | `POST /api/content/:id/listo` expuesto vía HTTP; `listo → programado` en capa de servicio; `programado → publicado` vía cron cada 5 min.                                                                                     |
+| **US-A5: Anti-duplicados**                 | ✅ Expuesta vía HTTP     | `checksum` SHA-256 opcional en `init` (409 "Este video ya existe en el catálogo"; también detiene subidas en curso), verificación de integridad al completar (422 si difiere) e índice único global sobre `checksum_sha256`. |
+| **US-A6: Consulta y filtrado del catálogo** | ✅ Expuesta vía HTTP     | `GET /api/content` con filtros por `status`, paginación `page`/`size`, validación 400 e índice `videos_status_idx`.                                                                                                            |
 
 ---
 
@@ -33,11 +36,11 @@ Sus responsabilidades abarcan desde la ingesta de los archivos multimedia hasta 
 | API            | NestJS 12 (TypeScript, ESM)                                                                               |
 | Base de datos  | PostgreSQL 16 + Drizzle ORM (migraciones en `src/db/migrations/`)                                         |
 | Object Storage | **[Garage](https://garagehq.deuxfleurs.fr/) `v2.4.1`** (compatible S3), accedido con `@aws-sdk/client-s3` |
-| Mensajería     | Stub en memoria sobre `@nestjs/event-emitter` (pendiente de reemplazo por RabbitMQ)                       |
+| Mensajería     | RabbitMQ (`amqplib`) con outbox transaccional sobre PostgreSQL ([ADR 0003](ADR/0003-outbox-en-publicadores.md)) |
 
 La documentación OpenAPI (Swagger UI) queda disponible en `/api/docs` con la API corriendo.
 
-Las decisiones de arquitectura se documentan en [`ADR/`](ADR/). En particular, [ADR 002](ADR/002-migracion-minio-a-garage.md) explica la migración de MinIO a Garage.
+Las decisiones de arquitectura se documentan en [`ADR/`](ADR/). En particular, [ADR 0002](ADR/0002-migracion-minio-a-garage.md) explica la migración de MinIO a Garage.
 
 > **Nombres heredados de MinIO:** el almacenamiento ya **no** es MinIO, pero por decisión explícita del ADR 002 se conservan la clase `MinioService` (`src/infrastructure/minio/`), la columna `minio_upload_id` y las variables `MINIO_*`. Todas apuntan a Garage vía la API S3 estándar.
 
@@ -50,7 +53,7 @@ El backend nunca recibe los bytes del video: el cliente sube cada parte **direct
 | 1    | `POST /api/content/init`                       | Valida `mimeType` (`video/mp4`, `video/quicktime`), `filename` y `sizeBytes` (máx. `MAX_UPLOAD_SIZE_BYTES`, 2 GB por defecto). Inicia el multipart upload y crea el video en estado `borrador`. Devuelve `uploadSessionId` (= id del video). |
 | 2    | `GET /api/content/:sessionId/part/:partNumber` | Devuelve una URL prefirmada (15 min) para subir esa parte con `PUT`.                                                                                                                                                                         |
 | 3    | `GET /api/content/upload/:sessionId/status`    | Lista las partes ya subidas, para reanudar una carga interrumpida.                                                                                                                                                                           |
-| 4    | `POST /api/content/upload/:sessionId/complete` | Recibe `{ parts: [{ PartNumber, ETag }] }`, ensambla el objeto, relee el objeto para calcular su SHA-256, lo persiste y publica el evento `video.uploaded`.                                                                                  |
+| 4    | `POST /api/content/upload/:sessionId/complete` | Recibe `{ parts: [{ PartNumber, ETag }] }`, ensambla el objeto, relee el objeto para calcular su SHA-256, lo persiste y publica el evento `m1.video.uploaded`.                                                                                  |
 
 El objeto se guarda en el bucket `MINIO_BUCKET_CONTENT` con la clave `<videoId>/<filename>`. Se puede enviar el header `x-correlation-id` para trazar el flujo; si no se envía, se genera uno.
 
@@ -61,12 +64,22 @@ borrador ──(metadata válida)──► listo ──(fecha futura)──► p
 ```
 
 - Las transiciones se ejecutan dentro de una transacción con `SELECT ... FOR UPDATE`.
-- `borrador → listo` publica el evento `metadata.updated`.
+- `borrador → listo` publica el evento `m1.metadata.updated`.
 - `VideoWorkerService` (cron cada 5 min) publica los videos `programado` cuya fecha ya pasó, tras verificar la URL de YouTube vía oEmbed.
 
 ### Eventos
 
-Todos los eventos se envuelven en un `EventEnvelope` (`id`, `type`, `version`, `timestamp`, `correlationId`, `causationId`, `source: module1-content`, `payload`). Los contratos JSON Schema están en [`docs/contratos/`](docs/contratos/).
+Todos los eventos se envuelven en un `EventEnvelope` (`id`, `type`, `version`, `timestamp`, `correlationId`, `causationId`, `source: module-1`, `payload`). Los contratos JSON Schema están en [`docs/contratos/`](docs/contratos/).
+
+M1 **solo publica**, en el exchange topic durable `pubtube.events` (el `type` es la routing key): `m1.video.uploaded`, `m1.metadata.updated` y `m1.video.published`. Las colas y bindings pertenecen a los consumidores.
+
+`m1.video.uploaded` y `m1.metadata.updated` usan el contrato v2 e incluyen `payload.ownerId`, el UUID devuelto por M3 para el Bearer autenticado. M1 consulta `GET /api/auth/me` con el mismo Bearer en `M3_AUTH_BASE_URL` y solo usa `data.id`; no valida ni decodifica el JWT localmente. Ver [`ownership-events-v2.md`](docs/contratos/ownership-events-v2.md).
+
+### Acceso al contenido
+
+Todas las operaciones sobre recursos de contenido requieren identidad verificada por M3; sin Bearer válido responden `401 UNAUTHORIZED`, y M3 no disponible responde `503`. El endpoint de salud queda público. El propietario puede consultar y modificar su contenido en cualquier estado. El catálogo muestra el contenido propio y el contenido con visibilidad `public`. Una identidad autenticada puede leer los metadatos vigentes de contenido `public` y `unlisted` por ID; `unlisted` no aparece en el catálogo. El contenido `private`, las miniaturas, los cambios de estado, las sesiones de subida y el historial/versiones solo son accesibles por su propietario. El historial queda restringido al propietario porque puede incluir revisiones que tuvieron otra visibilidad. Las rutas de contenido privado inaccesible responden `404 CONTENT_NOT_FOUND`, igual que un ID inexistente. No hay ACL de compartición individual en M1; `unlisted` representa el acceso por enlace conocido.
+
+El evento se guarda en la tabla `outbox_events` en la misma transacción que el cambio y un relay lo envía después del commit. Si RabbitMQ no está, la API sigue respondiendo y los eventos quedan pendientes. La entrega es *at-least-once*: los consumidores deben deduplicar por `id`. Un mensaje que no llega a ninguna cola no se da por publicado.
 
 ---
 
@@ -106,6 +119,7 @@ Contenido de `.env.example`:
 ```dotenv
 # Configuración API
 API_PORT=8000
+M3_AUTH_BASE_URL=http://host.docker.internal:8003
 
 # Credenciales de PostgreSQL
 POSTGRES_USER=pubtube
@@ -122,6 +136,7 @@ DATABASE_URL=postgresql://pubtube:pubtube_secret@localhost:5433/pubtube_db
 MINIO_ENDPOINT=localhost
 MINIO_PORT=9000
 MINIO_API_PORT=9000
+MINIO_PUBLIC_URL=http://localhost:9000
 # Garage exige access key >= 8 caracteres y secret key >= 16 caracteres.
 MINIO_ACCESS_KEY=adminminio
 MINIO_SECRET_KEY=minio_secret_key_123
@@ -133,6 +148,14 @@ AWS_RESPONSE_CHECKSUM_VALIDATION=WHEN_REQUIRED
 # Secretos del servidor Garage (solo desarrollo). En producción: openssl rand -hex 32
 GARAGE_RPC_SECRET=4b51f62f2b5d3e44a5f4b51f62f2b5d3e44a5f4b51f62f2b5d3e44a5f4b51f62
 GARAGE_ADMIN_TOKEN=pubtube-garage-admin-token
+
+# RabbitMQ (ver .env.example para las opciones)
+RABBITMQ_HOST=localhost
+RABBITMQ_PORT=5672
+RABBITMQ_VHOST=/
+RABBITMQ_USER=pubtube
+RABBITMQ_PASSWORD=cambia_esta_clave
+RABBITMQ_EXCHANGE=pubtube.events
 ```
 
 | Variable                                                                | Uso                                                                                                                                                                                  |
@@ -141,9 +164,15 @@ GARAGE_ADMIN_TOKEN=pubtube-garage-admin-token
 | `MINIO_PORT`                                                            | Puerto al que se conecta la API. Tiene prioridad sobre `MINIO_API_PORT`. Dentro de Docker debe ser `3900` (el compose ya lo fija); **ejecutando la API en el host debe ser `9000`**. |
 | `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY`                                 | Credenciales S3 que Garage crea al arrancar y que la API usa para firmar peticiones. Garage exige ≥ 8 caracteres para la key y ≥ 16 para el secret.                                  |
 | `MINIO_BUCKET_CONTENT` / `MINIO_BUCKET_THUMBNAILS`                      | Buckets aprovisionados al levantar el entorno.                                                                                                                                       |
+| `M3_AUTH_BASE_URL`                                                       | Origen interno de M3 para validar el Bearer con `GET /api/auth/me`; en VPS usa el DNS del servicio M3 en la red Docker compartida.                                                    |
+| `MINIO_PUBLIC_URL`                                                       | Origen público HTTPS de Garage usado por navegador. `GET /api/content/:id/download-url` firma por separado contra `http://garage:3900` para que M3 descargue dentro de Docker.          |
 | `AWS_REQUEST_CHECKSUM_CALCULATION` / `AWS_RESPONSE_CHECKSUM_VALIDATION` | Deben ser `WHEN_REQUIRED`: las versiones recientes del AWS SDK agregan checksums CRC por defecto que Garage no acepta.                                                               |
 | `GARAGE_RPC_SECRET` / `GARAGE_ADMIN_TOKEN`                              | Secretos del servidor Garage. Se inyectan por variable de entorno (no viven en `garage.toml`). El RPC secret es de 32 bytes en hex (`openssl rand -hex 32`).                         |
 | `MAX_UPLOAD_SIZE_BYTES`                                                 | Opcional. Tamaño máximo declarado por carga (2 GB por defecto).                                                                                                                      |
+
+> **RabbitMQ:** `RABBITMQ_HOST`, `RABBITMQ_USER` y `RABBITMQ_PASSWORD` son obligatorias: sin ellas la API no arranca. Un `.env` anterior debe copiar el bloque `RABBITMQ_*` de `.env.example`.
+
+> **Descarga M1 → M3:** `GET /api/content/{contentId}/download-url` requiere la misma sesión que los endpoints de metadatos y aplica sus reglas de propietario/visibilidad. Devuelve `{ url, expiresIn, contentType, sizeBytes }`; la URL dura 3600 segundos y apunta al S3 interno de Garage. En producción, M1, Garage y M3 deben compartir una red Docker donde M3 pueda resolver `garage:3900`.
 
 > **Variables obligatorias:** los compose usan `${VAR:?}` para credenciales y secretos. Si falta alguna (por ejemplo, un `.env` antiguo sin `GARAGE_RPC_SECRET`), `docker compose` aborta indicando cuál. Para actualizar un `.env` existente, copia las variables nuevas desde `.env.example`.
 
@@ -151,12 +180,12 @@ GARAGE_ADMIN_TOKEN=pubtube-garage-admin-token
 
 ### 3. Ejecución del Proyecto
 
-El repositorio cuenta con tres archivos Docker Compose según el propósito:
+El repositorio cuenta con estos archivos Docker Compose según el propósito (más `docker-compose.integration.yml`, que agrega la red del broker):
 
 | Archivo                   | Servicios                                                                                                                                    | Propósito                                                                                                     |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `docker-compose.yml`      | `module1-content`, `migrate`, `db`, `garage`, `garage-setup`                                                                                 | Desarrollo local (volúmenes persistentes). Proyecto `pubtube-modulo1`.                                        |
-| `docker-compose.test.yml` | `db-test`, `garage-test`, `garage-setup-test` (perfil `setup`)                                                                               | Infraestructura efímera para integración (`tmpfs`, puertos `5434` / `9100`). Proyecto `pubtube-modulo1-test`. |
+| `docker-compose.yml`      | `module1-content`, `migrate`, `db`, `garage`, `garage-setup`, `rabbitmq` (perfil `broker`)                                                                                 | Desarrollo local (volúmenes persistentes). Proyecto `pubtube-modulo1`.                                        |
+| `docker-compose.test.yml` | `db-test`, `garage-test`, `rabbitmq-test`, `garage-setup-test` (perfil `setup`)                                                                               | Infraestructura efímera para integración (`tmpfs`, puertos `5434` / `9100`). Proyecto `pubtube-modulo1-test`. |
 | `docker-compose.prod.yml` | Igual que desarrollo, con `restart: always`, rotación de logs, Postgres sin puerto publicado y **sin valores por defecto para credenciales** | Producción. Proyecto `pubtube-modulo1-prod`.                                                                  |
 
 Orden de arranque (dev y prod), garantizado con `depends_on` + healthchecks:
@@ -179,17 +208,37 @@ Las migraciones se aplican solas (servicio `migrate`). La API queda en `http://l
 
 > ⚠️ En este modo la API firma las URLs prefirmadas con el host interno `garage:3900`, que no es resolvible desde fuera de Docker. Para probar el flujo de subida completo desde el host usa la Opción B.
 
+**Con RabbitMQ local** (doble del broker de M2; consola en `http://localhost:15672`):
+
+```bash
+docker compose --profile broker up -d --build
+```
+
+**Integración con M2/M4** (la API se une a la red externa `RABBITMQ_NETWORK`, que debe existir; `RABBITMQ_DOCKER_HOST` es el nombre del servicio del broker):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.integration.yml up -d --build
+```
+
+**Probar la caída del broker** (con el perfil `broker` arriba):
+
+1. En la consola, crea la cola `prueba.m1` y enlázala a `pubtube.events` con la clave `m1.#`.
+2. `docker compose stop rabbitmq`
+3. Crea y edita un contenido: `POST /api/content/init` y luego `PUT /api/content/<id>/metadata`. Ambas responden con éxito.
+4. El evento queda pendiente: `docker compose exec db psql -U pubtube -d pubtube_db -c "select routing_key, attempts, published_at, last_error from outbox_events order by created_at"`
+5. `docker compose start rabbitmq`. En pocos segundos los logs muestran `conectado` y `publicado`, la fila tiene `published_at` y el mensaje está en `prueba.m1`.
+
 **Opción B: Servidor local con hot-reload (desarrollo ágil):**
 
 ```bash
 # 1. Iniciar la infraestructura y aplicar migraciones (sin la API)
-docker compose up -d --wait db garage garage-setup migrate
+docker compose --profile broker up -d --wait db garage garage-setup migrate rabbitmq
 
 # 2. Iniciar NestJS cargando .env (Nest no lo carga por sí solo)
 pnpm run start:dev --env-file .env
 ```
 
-> `.env.example` ya trae `MINIO_PORT=9000`, el valor correcto para este modo. Si no se define `PORT`, la API escucha en el `3000`. Tras cambiar el esquema, aplica las migraciones con `pnpm run db:migrate` (lee `.env`).
+> `.env.example` ya trae `MINIO_PORT=9000` y `API_PORT=8000`, los valores correctos para este modo (si no se definen `PORT` ni `API_PORT`, la API escucha en el `3000`). Swagger UI queda disponible en `http://localhost:8000/api/docs`. Tras cambiar el esquema, aplica las migraciones con `pnpm run db:migrate` (lee `.env`).
 
 ### 4. Object Storage: Garage
 
@@ -225,7 +274,7 @@ docker exec module1-garage /garage key list
 
 ### 5. Ejecución de Pruebas de Integración (E2E)
 
-Las pruebas de integración levantan la aplicación NestJS completa contra PostgreSQL y Garage reales (sin mocks). El flujo completo está **automatizado en un único comando**:
+Las pruebas de integración levantan la aplicación NestJS completa contra PostgreSQL, Garage y RabbitMQ reales (sin mocks). El flujo completo está **automatizado en un único comando**:
 
 ```bash
 pnpm test:integration
@@ -233,8 +282,8 @@ pnpm test:integration
 
 Este comando ([`scripts/test-integration.ts`](scripts/test-integration.ts)) ejecuta:
 
-1. **Aislamiento**: levanta `docker-compose.test.yml` con las variables de `.env.test`, usando puertos dedicados (**Postgres: 5434, Garage S3: 9100**) y almacenamiento en memoria (`tmpfs`). No entra en conflicto con el entorno de desarrollo.
-2. **Espera activa y aprovisionamiento**: espera a que Postgres y Garage estén sanos (`--wait`) y luego ejecuta `garage-setup-test` con `docker compose run`, que propaga su código de salida: si el aprovisionamiento falla, la suite se aborta.
+1. **Aislamiento**: levanta `docker-compose.test.yml` con las variables de `.env.test`, usando puertos dedicados (**Postgres: 5434, Garage S3: 9100, RabbitMQ: 5673**) y almacenamiento en memoria (`tmpfs`). No entra en conflicto con el entorno de desarrollo.
+2. **Espera activa y aprovisionamiento**: espera a que Postgres, Garage y RabbitMQ estén sanos (`--wait`) y luego ejecuta `garage-setup-test` con `docker compose run`, que propaga su código de salida: si el aprovisionamiento falla, la suite se aborta.
 3. **Migraciones automáticas**: aplica el esquema con Drizzle sobre la base de pruebas.
 4. **Ejecución de pruebas**: corre `**/*.e2e-spec.ts` con Vitest en el host.
 5. **Teardown**: al finalizar (con éxito, con error o con `Ctrl+C`) ejecuta `down -v` y libera puertos y memoria.
@@ -339,53 +388,13 @@ pnpm run validate
 
 ### Pipeline de CI (GitHub Actions)
 
-El pipeline está diseñado bajo un principio de **alta eficiencia y mínimo cómputo** en GitHub Actions:
+- **Calidad y Gateway M4** se comprueban en pushes y PR hacia `main` o `develop`, y en ejecuciones manuales. Gateway requiere que calidad pase.
+- **Integración interna** ejecuta PostgreSQL, Garage y RabbitMQ de prueba, migraciones Drizzle y la suite E2E. Se ejecuta en pushes a `develop` o `main`, PR hacia `main` y ejecuciones manuales.
+- **Publicación en GHCR** se ejecuta en pushes a `develop` que pasan ambos jobs de integración. Compila en runners nativos AMD64 y ARM64, prueba cada imagen descargada por digest y promueve el índice validado a `:develop`.
 
-- **`develop` y PRs iterativos**: ejecuta un único runner unificado de calidad y compilación (~30-40s), evitando levantar múltiples VMs redundantes.
-- **`main` (Gate de Producción)**: exige además la suite completa de pruebas de integración (`pnpm run test:integration` con Docker en memoria) antes de permitir cualquier merge.
+Para la protección de `main`, exigir los checks `📦 Quality & Tests` y `🧪 Integration Tests (Required for main)`. Para los PR hacia `develop`, exigir `📦 Quality & Tests`.
 
-```
-Push / PR
-    │
-    ▼
-┌─────────────────────────────────────────────────────────────┐
-│  📦 Quality & Build (1 solo runner ~35s)                     │
-│  ├─ Prettier (formato)                                      │
-│  ├─ oxlint (linting estructural fail-fast)                  │
-│  ├─ madge (detección de ciclos)                             │
-│  ├─ tsc (typecheck estricto)                                │
-│  ├─ ESLint (reglas semánticas)                              │
-│  ├─ Vitest (tests unitarios)                                │
-│  └─ NestJS Build (verificación de compilación de prod)      │
-└──────────────────────────────┬──────────────────────────────┘
-                               │
-            ¿Es PR hacia main o push a main?
-                               │
-                    ┌──────────┴──────────┐
-                   SÍ                     NO
-                    │                     │
-                    ▼                     ▼
-┌──────────────────────────────────────┐  ✅ Fin del CI
-│ 🧪 Integration Tests (~40s)          │  (Ahorro de cómputo en develop)
-│ ├─ Docker Compose (tmpfs Postgres    │
-│ │   + Garage)                        │
-│ ├─ Drizzle Migrations                │
-│ └─ Vitest E2E Suite                  │
-└──────────────────────────────────────┘
-                    │
-                    ▼
-     ✅ Requisito obligatorio para main
-```
-
-**Configurar Branch Protection en GitHub:**
-
-- **Para la rama `main`:**
-  En `Settings > Branches > Branch protection rules`, exigir los checks:
-  1. `📦 Quality & Build`
-  2. `🧪 Integration Tests (Required for main)`
-     _(Ningún Pull Request puede mergearse a `main` sin pasar ambos checks)._
-- **Para la rama `develop`:**
-  Exigir el check: `📦 Quality & Build`.
+El [contrato de publicación de M1](docs/publicacion-m1.md) detalla la verificación de imágenes, la configuración del integrador M4 y las migraciones.
 
 ---
 

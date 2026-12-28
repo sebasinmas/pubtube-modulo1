@@ -28,24 +28,7 @@ commit-msg:
       #   feat(storage): implement multipart stream upload
       #   fix(video-state): handle missing video gracefully
       #   docs: update developer workflow in README
-      run: |
-        MSG=$(cat {1})
-        PATTERN="^(feat|fix|docs|style|refactor|test|chore|ci|perf)(\(.+\))?: .{1,100}$"
-        if ! echo "$MSG" | grep -qE "$PATTERN"; then
-          echo ""
-          echo "❌ Mensaje de commit inválido."
-          echo "   Formato requerido : type(scope): descripción corta"
-          echo "   Tipos válidos     : feat|fix|docs|style|refactor|test|chore|ci|perf"
-          echo ""
-          echo "   Ejemplos válidos:"
-          echo "     feat(storage): implement pass-through stream upload"
-          echo "     fix(video-state): handle missing video gracefully"
-          echo "     chore: update dependencies"
-          echo ""
-          echo "   Mensaje recibido  : $MSG"
-          echo ""
-          exit 1
-        fi
+      run: node scripts/validate-commit-message.js
 
 pre-push:
   # Pre-push permite checks más costosos (typecheck completo + ciclos).

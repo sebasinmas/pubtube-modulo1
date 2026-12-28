@@ -1,13 +1,14 @@
 import {
   Injectable,
   BadRequestException,
-  NotFoundException,
+  ConflictException,
   Inject,
 } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
-import { videos } from '../../../db/schema.js';
+import { and, eq } from 'drizzle-orm';
+import { metadataVersions, videos } from '../../../db/schema.js';
 import type { DrizzleDb } from '../../../db/types.js';
 import { MessageBrokerService } from '../../../infrastructure/messaging/message-broker.service.js';
+import { contenidoNoEncontrado } from '../video.errors.js';
 
 export interface MetadataPayload {
   title: string;
@@ -15,6 +16,8 @@ export interface MetadataPayload {
   description?: string;
   tags?: string[];
 }
+
+const VISIBILIDADES_VALIDAS = ['public', 'private', 'unlisted'];
 
 @Injectable()
 export class VideoStateService {
@@ -25,6 +28,7 @@ export class VideoStateService {
 
   async marcarComoListo(
     contentId: string,
+    ownerId: string,
     metadata: MetadataPayload,
     correlationId?: string,
   ): Promise<{ contentId: string; status: 'listo' }> {
@@ -34,17 +38,23 @@ export class VideoStateService {
       );
     }
 
+    if (!VISIBILIDADES_VALIDAS.includes(metadata.visibility)) {
+      throw new BadRequestException(
+        `Visibilidad inválida: debe ser una de ${VISIBILIDADES_VALIDAS.join(', ')}`,
+      );
+    }
+
     await this.db.transaction(async (tx) => {
       const [video] = await tx
         .select()
         .from(videos)
-        .where(eq(videos.id, contentId))
+        .where(and(eq(videos.id, contentId), eq(videos.owner_id, ownerId)))
         .for('update')
         .limit(1);
 
-      if (!video) throw new NotFoundException('Video no encontrado');
+      if (!video || video.owner_id !== ownerId) throw contenidoNoEncontrado();
       if (video.status !== 'borrador') {
-        throw new BadRequestException(
+        throw new ConflictException(
           'Solo se puede marcar como listo un video en borrador',
         );
       }
@@ -52,20 +62,35 @@ export class VideoStateService {
       await tx
         .update(videos)
         .set({ status: 'listo' })
-        .where(eq(videos.id, contentId));
-    });
+        .where(and(eq(videos.id, contentId), eq(videos.owner_id, ownerId)));
 
-    await this.broker.publish(
-      'metadata.updated',
-      {
-        contentId,
+      await tx.insert(metadataVersions).values({
+        videoId: contentId,
         version: 1,
         title: metadata.title,
-        tags: metadata.tags || [],
-        visibility: metadata.visibility,
-      },
-      { correlationId },
-    );
+        description: metadata.description ?? null,
+        tags: metadata.tags ?? null,
+        visibility: metadata.visibility as 'public' | 'private' | 'unlisted',
+      });
+
+      // Mismo commit: el evento existe si y solo si el cambio se persistió.
+      await this.broker.publish(
+        'm1.metadata.updated',
+        {
+          contentId,
+          ownerId,
+          version: 1,
+          title: metadata.title,
+          tags: metadata.tags || [],
+          visibility: metadata.visibility,
+          status: 'listo',
+          ...(metadata.description !== undefined
+            ? { description: metadata.description }
+            : {}),
+        },
+        { correlationId, tx, eventVersion: 2 },
+      );
+    });
 
     return {
       contentId,
@@ -75,8 +100,13 @@ export class VideoStateService {
 
   async marcarComoProgramado(
     contentId: string,
+    ownerId: string,
     scheduledAt: Date,
   ): Promise<void> {
+    if (!(scheduledAt instanceof Date) || isNaN(scheduledAt.getTime())) {
+      throw new BadRequestException('Fecha de programación inválida');
+    }
+
     if (scheduledAt < new Date()) {
       throw new BadRequestException('La fecha de programación debe ser futura');
     }
@@ -85,12 +115,11 @@ export class VideoStateService {
       const [video] = await tx
         .select()
         .from(videos)
-        .where(eq(videos.id, contentId))
+        .where(and(eq(videos.id, contentId), eq(videos.owner_id, ownerId)))
         .for('update')
         .limit(1);
 
-      if (!video)
-        throw new NotFoundException(`Video ${contentId} no encontrado`);
+      if (!video || video.owner_id !== ownerId) throw contenidoNoEncontrado();
       if (video.status !== 'listo') {
         throw new BadRequestException(
           'Solo se puede programar un video que esté en estado "listo"',
@@ -100,7 +129,7 @@ export class VideoStateService {
       await tx
         .update(videos)
         .set({ status: 'programado', scheduled_at: scheduledAt })
-        .where(eq(videos.id, contentId));
+        .where(and(eq(videos.id, contentId), eq(videos.owner_id, ownerId)));
     });
   }
 }

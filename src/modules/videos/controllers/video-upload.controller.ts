@@ -3,7 +3,6 @@ import {
   Post,
   Body,
   BadRequestException,
-  NotFoundException,
   UnsupportedMediaTypeException,
   PayloadTooLargeException,
   HttpCode,
@@ -13,30 +12,44 @@ import {
   Param,
   Inject,
   ParseIntPipe,
+  ParseUUIDPipe,
   ConflictException,
   GoneException,
   UnprocessableEntityException,
+  Req,
 } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
   ApiConflictResponse,
   ApiCreatedResponse,
+  ApiForbiddenResponse,
   ApiGoneResponse,
+  ApiHeader,
   ApiNotFoundResponse,
   ApiOkResponse,
+  ApiOperation,
   ApiPayloadTooLargeResponse,
+  ApiServiceUnavailableResponse,
   ApiTags,
+  ApiUnauthorizedResponse,
   ApiUnprocessableEntityResponse,
   ApiUnsupportedMediaTypeResponse,
 } from '@nestjs/swagger';
 import { randomUUID } from 'node:crypto';
+import { basename } from 'node:path';
 import type { Part } from '@aws-sdk/client-s3';
 import { MinioService } from '../../../infrastructure/minio/minio.service.js';
 import { MessageBrokerService } from '../../../infrastructure/messaging/message-broker.service.js';
 import { VideoRepository } from '../repository/video.repository.js';
-import type { SessionValidator } from '../../../infrastructure/auth/session-validator.interface.js';
+import type {
+  RequestConIdentidadAutenticada,
+  SessionValidator,
+} from '../../../infrastructure/auth/session-validator.interface.js';
 import type { VideoRow } from '../../../db/schema.js';
-import { ChecksumDuplicadoError } from '../video.errors.js';
+import {
+  ChecksumDuplicadoError,
+  contenidoNoEncontrado,
+} from '../video.errors.js';
 import {
   InitUploadDto,
   InitUploadResponseDto,
@@ -74,14 +87,20 @@ function normalizarChecksumDeclarado(valor: unknown): string | null {
 
 export const MENSAJE_DUPLICADO = 'Este video ya existe en el catálogo';
 
-function contenidoDuplicado(existingContentId: string): ConflictException {
+function contenidoDuplicado(existingContentId?: string): ConflictException {
   return new ConflictException({
     statusCode: 409,
     error: 'DUPLICATE_CONTENT',
     message: MENSAJE_DUPLICADO,
-    existingContentId,
+    ...(existingContentId ? { existingContentId } : {}),
   });
 }
+
+const CORRELATION_ID_HEADER = {
+  name: 'x-correlation-id',
+  required: false,
+  description: 'ID de correlación opcional para trazabilidad distribuida',
+} as const;
 
 @ApiTags('content')
 @Controller('api/content')
@@ -100,6 +119,10 @@ export class VideoUploadController {
 
   @Post('init')
   @HttpCode(201)
+  @ApiOperation({
+    summary: 'Iniciar sesión de carga resumible multipart (US-A1/US-A5)',
+  })
+  @ApiHeader(CORRELATION_ID_HEADER)
   @ApiCreatedResponse({ type: InitUploadResponseDto })
   @ApiBadRequestResponse({
     description: 'Falta filename/sizeBytes o checksum con formato inválido',
@@ -110,11 +133,21 @@ export class VideoUploadController {
   })
   @ApiUnsupportedMediaTypeResponse({ description: 'Solo mp4 y mov' })
   @ApiPayloadTooLargeResponse({ description: 'sizeBytes excede el máximo' })
+  @ApiUnauthorizedResponse({
+    description: 'La sesión no incluye una identidad autenticada verificable',
+  })
+  @ApiForbiddenResponse({
+    description: 'M3 confirmó que el Bearer no corresponde a un usuario',
+  })
+  @ApiServiceUnavailableResponse({
+    description: 'M3 no está disponible o devolvió una respuesta inválida',
+  })
   async initUpload(
     @Body() payload: InitUploadDto,
     @Headers('x-correlation-id') correlationId: string,
+    @Req() request?: RequestConIdentidadAutenticada,
   ): Promise<{ status: number; uploadSessionId: string }> {
-    await this.sessionValidator.validar();
+    const ownerId = await this.propietarioDe(request);
 
     const finalCorrelationId = correlationId || randomUUID();
     this.logger.log(`Iniciando subida [CorrelationID: ${finalCorrelationId}]`);
@@ -129,6 +162,16 @@ export class VideoUploadController {
     if (!payload.filename) {
       throw new BadRequestException('Falta el nombre del archivo (filename)');
     }
+    if (
+      payload.filename.includes('..') ||
+      payload.filename.includes('/') ||
+      payload.filename.includes('\\')
+    ) {
+      throw new BadRequestException(
+        'Nombre de archivo inválido: no se permiten separadores de ruta ni secuencias ..',
+      );
+    }
+    const sanitizedFilename = basename(payload.filename);
     if (!Number.isFinite(payload.sizeBytes) || payload.sizeBytes <= 0) {
       throw new BadRequestException(
         'Falta declarar el tamaño del archivo (sizeBytes), en bytes',
@@ -147,25 +190,39 @@ export class VideoUploadController {
         await this.videoRepository.buscarPorChecksum(checksumDeclarado);
       if (existente) {
         this.logger.warn(
-          `Carga duplicada rechazada [ExistingContentID: ${existente.id}] [CorrelationID: ${finalCorrelationId}]`,
+          `Carga duplicada rechazada [CorrelationID: ${finalCorrelationId}]`,
         );
-        throw contenidoDuplicado(existente.id);
+        throw contenidoDuplicado(
+          existente.owner_id === ownerId ? existente.id : undefined,
+        );
       }
     }
 
     const videoId = randomUUID();
-    const objectKey = `${videoId}/${payload.filename}`;
-    const minioUploadId =
-      await this.minioService.createMultipartUpload(objectKey);
+    const objectKey = `${videoId}/${sanitizedFilename}`;
+    const minioUploadId = await this.minioService.createMultipartUpload(
+      objectKey,
+      payload.mimeType,
+    );
 
-    await this.videoRepository.crearBorrador({
-      id: videoId,
-      filename: payload.filename,
-      object_key: objectKey,
-      minio_upload_id: minioUploadId,
-      size_bytes: payload.sizeBytes,
-      checksum_declarado: checksumDeclarado,
-    });
+    try {
+      await this.videoRepository.crearBorrador({
+        id: videoId,
+        filename: sanitizedFilename,
+        object_key: objectKey,
+        minio_upload_id: minioUploadId,
+        size_bytes: payload.sizeBytes,
+        owner_id: ownerId,
+        checksum_declarado: checksumDeclarado,
+      });
+    } catch (error) {
+      await this.minioService
+        .abortarMultipartUpload(this.bucketName, objectKey, minioUploadId)
+        .catch((err) => {
+          this.logger.error('No se pudo abortar multipart huérfano', err);
+        });
+      throw error;
+    }
 
     this.logger.log(
       `Borrador creado [VideoID: ${videoId}] [MinioUploadID: ${minioUploadId}]`,
@@ -177,7 +234,25 @@ export class VideoUploadController {
   }
 
   @Get(':sessionId/part/:partNumber')
-  @ApiNotFoundResponse({ description: 'Sesión de subida no encontrada' })
+  @ApiOperation({
+    summary: 'Obtener URL prefirmada para subir una parte (US-A1)',
+  })
+  @ApiHeader(CORRELATION_ID_HEADER)
+  @ApiBadRequestResponse({
+    description: 'sessionId inválido o partNumber fuera de rango [1, 10000]',
+  })
+  @ApiNotFoundResponse({
+    description: 'Sesión de subida inexistente o no accesible',
+  })
+  @ApiUnauthorizedResponse({
+    description: 'La sesión no tiene identidad válida',
+  })
+  @ApiForbiddenResponse({
+    description: 'M3 confirmó que el Bearer no corresponde a un usuario',
+  })
+  @ApiServiceUnavailableResponse({
+    description: 'M3 no está disponible o devolvió una respuesta inválida',
+  })
   @ApiConflictResponse({
     description:
       'Otra carga del mismo archivo ya se completó: se aborta el multipart, ' +
@@ -185,11 +260,24 @@ export class VideoUploadController {
     type: DuplicateContentErrorDto,
   })
   async getPresignedUrl(
-    @Param('sessionId') sessionId: string,
+    @Param('sessionId', new ParseUUIDPipe()) sessionId: string,
     @Param('partNumber', ParseIntPipe) partNumber: number,
+    @Headers('x-correlation-id') correlationId?: string,
+    @Req() request?: RequestConIdentidadAutenticada,
   ): Promise<{ url: string }> {
-    const video = await this.videoRepository.buscarPorId(sessionId);
-    if (!video) throw new NotFoundException('Sesión de subida no encontrada');
+    const ownerId = await this.propietarioDe(request);
+
+    if (partNumber < 1 || partNumber > 10000) {
+      throw new BadRequestException(
+        'partNumber debe estar entre 1 y 10000 (especificación S3)',
+      );
+    }
+
+    this.logger.log(
+      `Generando URL prefirmada [SessionID: ${sessionId}] [Part: ${partNumber}] [CorrelationID: ${correlationId || 'N/A'}]`,
+    );
+
+    const video = await this.buscarSesionPropietaria(sessionId, ownerId);
     await this.detenerSiYaExiste(video);
 
     const url = await this.minioService.getPresignedUrl(
@@ -203,7 +291,23 @@ export class VideoUploadController {
   }
 
   @Get('upload/:sessionId/status')
-  @ApiNotFoundResponse({ description: 'Sesión de subida no encontrada' })
+  @ApiOperation({ summary: 'Listar partes ya subidas de una sesión (US-A1)' })
+  @ApiHeader(CORRELATION_ID_HEADER)
+  @ApiBadRequestResponse({
+    description: 'El parámetro sessionId no tiene formato UUID válido',
+  })
+  @ApiNotFoundResponse({
+    description: 'Sesión de subida inexistente o no accesible',
+  })
+  @ApiUnauthorizedResponse({
+    description: 'La sesión no tiene identidad válida',
+  })
+  @ApiForbiddenResponse({
+    description: 'M3 confirmó que el Bearer no corresponde a un usuario',
+  })
+  @ApiServiceUnavailableResponse({
+    description: 'M3 no está disponible o devolvió una respuesta inválida',
+  })
   @ApiConflictResponse({
     description:
       'Otra carga del mismo archivo ya se completó: se aborta el multipart, ' +
@@ -216,15 +320,16 @@ export class VideoUploadController {
     type: UploadSessionExpiredErrorDto,
   })
   async getUploadStatus(
-    @Param('sessionId') sessionId: string,
+    @Param('sessionId', new ParseUUIDPipe()) sessionId: string,
     @Headers('x-correlation-id') correlationId: string,
+    @Req() request?: RequestConIdentidadAutenticada,
   ): Promise<{ status: number; parts: Part[] }> {
+    const ownerId = await this.propietarioDe(request);
     this.logger.log(
       `Consultando progreso de sesion: ${sessionId} [CorrelationID: ${correlationId || 'N/A'}]`,
     );
 
-    const video = await this.videoRepository.buscarPorId(sessionId);
-    if (!video) throw new NotFoundException('Sesión de subida no encontrada');
+    const video = await this.buscarSesionPropietaria(sessionId, ownerId);
     await this.detenerSiYaExiste(video);
 
     const parts = await this.conSesionVigente(video, () =>
@@ -243,8 +348,18 @@ export class VideoUploadController {
 
   @Post('upload/:sessionId/complete')
   @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'Completar subida multipart, validar SHA-256 y emitir m1.video.uploaded (US-A1/US-A5)',
+  })
+  @ApiHeader(CORRELATION_ID_HEADER)
   @ApiOkResponse({ type: CompleteUploadResponseDto })
-  @ApiNotFoundResponse({ description: 'Sesión de subida no encontrada' })
+  @ApiBadRequestResponse({
+    description: 'sessionId inválido o falta la lista de partes (parts)',
+  })
+  @ApiNotFoundResponse({
+    description: 'Sesión de subida inexistente o no accesible',
+  })
   @ApiConflictResponse({
     description:
       'Otro contenido con el mismo checksum se completó antes (carga concurrente). ' +
@@ -267,22 +382,32 @@ export class VideoUploadController {
       'El tamaño real del objeto no coincide con sizeBytes (error SIZE_MISMATCH).',
     type: SizeMismatchErrorDto,
   })
+  @ApiUnauthorizedResponse({
+    description: 'La sesión no tiene identidad válida',
+  })
+  @ApiForbiddenResponse({
+    description: 'M3 confirmó que el Bearer no corresponde a un usuario',
+  })
+  @ApiServiceUnavailableResponse({
+    description: 'M3 no está disponible o devolvió una respuesta inválida',
+  })
   async completeUpload(
-    @Param('sessionId') sessionId: string,
+    @Param('sessionId', new ParseUUIDPipe()) sessionId: string,
     @Body() payload: CompleteUploadDto,
     @Headers('x-correlation-id') correlationId: string,
+    @Req() request?: RequestConIdentidadAutenticada,
   ): Promise<{
     status: number;
     contentId: string;
     checksumSha256: string;
   }> {
+    const ownerId = await this.propietarioDe(request);
     const finalCorrelationId = correlationId || randomUUID();
     this.logger.log(
       `Iniciando ensamblaje de chunks [SessionID: ${sessionId}] [CorrelationID: ${finalCorrelationId}]`,
     );
 
-    const video = await this.videoRepository.buscarPorId(sessionId);
-    if (!video) throw new NotFoundException('Sesión de subida no encontrada');
+    const video = await this.buscarSesionPropietaria(sessionId, ownerId);
     // Idempotencia: una sesión ya completada devuelve su resultado.
     if (video.checksum_sha256) {
       return {
@@ -293,6 +418,16 @@ export class VideoUploadController {
     }
     // Evita ensamblar y hashear un archivo que ya se sabe duplicado.
     await this.detenerSiYaExiste(video);
+
+    if (
+      !payload?.parts ||
+      !Array.isArray(payload.parts) ||
+      payload.parts.length === 0
+    ) {
+      throw new BadRequestException(
+        'Falta la lista de partes (parts) o viene vacía',
+      );
+    }
 
     const partesFormateadas = payload.parts.map((p) => ({
       partNumber: p.PartNumber,
@@ -351,43 +486,46 @@ export class VideoUploadController {
 
     let videoActualizado: VideoRow | null;
     try {
+      // El evento se registra en la misma transacción que el checksum: un
+      // reintento del cliente (que ya no publica) no puede perderlo.
       videoActualizado = await this.videoRepository.marcarComoSubido(
         sessionId,
+        ownerId,
         checksumSha256,
+        async (fila, tx) => {
+          await this.broker.publish(
+            'm1.video.uploaded',
+            {
+              contentId: fila.id,
+              ownerId,
+              checksum: checksumSha256,
+              storageUrl: this.minioService.obtenerStorageUrl(
+                this.bucketName,
+                fila.object_key,
+              ),
+              sizeBytes: fila.size_bytes,
+              uploadedAt: new Date().toISOString(),
+            },
+            { correlationId: finalCorrelationId, tx, eventVersion: 2 },
+          );
+        },
       );
     } catch (error) {
       if (!(error instanceof ChecksumDuplicadoError)) throw error;
       // Carrera: otra carga del mismo archivo se completó primero y el
       // índice único rechazó esta.
       this.logger.warn(
-        `Carga duplicada al completar [SessionID: ${sessionId}] [ExistingContentID: ${error.existingContentId}] [CorrelationID: ${finalCorrelationId}]`,
+        `Carga duplicada al completar [SessionID: ${sessionId}] [CorrelationID: ${finalCorrelationId}]`,
       );
       await this.descartarCarga(video, 'ensamblada');
-      throw contenidoDuplicado(error.existingContentId);
+      throw contenidoDuplicado(
+        error.existingOwnerId === ownerId ? error.existingContentId : undefined,
+      );
     }
     if (!videoActualizado) {
-      throw new NotFoundException('Sesión de subida no encontrada');
+      throw contenidoNoEncontrado();
     }
 
-    await this.broker.publish(
-      'video.uploaded',
-      {
-        // Campos del contrato docs/contratos/video.uploaded.schema.json (v1).
-        contentId: videoActualizado.id,
-        checksum: checksumSha256,
-        storageUrl: this.minioService.obtenerStorageUrl(
-          this.bucketName,
-          videoActualizado.object_key,
-        ),
-        // Campos previos al contrato, conservados por compatibilidad: el
-        // esquema v1 admite propiedades adicionales.
-        sessionId,
-        sizeBytes: videoActualizado.size_bytes,
-        checksumSha256,
-        uploadedAt: new Date().toISOString(),
-      },
-      { correlationId: finalCorrelationId },
-    );
     this.logger.log(`Ensamblaje exitoso. [ContentID: ${videoActualizado.id}]`);
 
     return {
@@ -413,10 +551,32 @@ export class VideoUploadController {
     if (!existente || existente.id === video.id) return;
 
     this.logger.warn(
-      `Subida en curso detenida por duplicado [SessionID: ${video.id}] [ExistingContentID: ${existente.id}]`,
+      `Subida en curso detenida por duplicado [SessionID: ${video.id}]`,
     );
     await this.descartarCarga(video, 'en-curso');
-    throw contenidoDuplicado(existente.id);
+    throw contenidoDuplicado(
+      existente.owner_id === video.owner_id ? existente.id : undefined,
+    );
+  }
+
+  private async propietarioDe(
+    request?: RequestConIdentidadAutenticada,
+  ): Promise<string> {
+    await this.sessionValidator.validar(request);
+    const { sub } = await this.sessionValidator.obtenerIdentidad(request);
+    return sub;
+  }
+
+  private async buscarSesionPropietaria(
+    sessionId: string,
+    ownerId: string,
+  ): Promise<VideoRow> {
+    const video = await this.videoRepository.buscarPorIdYPropietario(
+      sessionId,
+      ownerId,
+    );
+    if (!video || video.owner_id !== ownerId) throw contenidoNoEncontrado();
+    return video;
   }
 
   /*

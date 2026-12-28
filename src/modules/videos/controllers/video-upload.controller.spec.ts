@@ -10,6 +10,7 @@ import {
   UnprocessableEntityException,
   PayloadTooLargeException,
   UnsupportedMediaTypeException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import {
   MENSAJE_DUPLICADO,
@@ -20,7 +21,9 @@ import type { MessageBrokerService } from '../../../infrastructure/messaging/mes
 import type { SessionValidator } from '../../../infrastructure/auth/session-validator.interface.js';
 import type { VideoRepository } from '../repository/video.repository.js';
 import type { VideoRow } from '../../../db/schema.js';
+import type { DrizzleTx } from '../../../db/types.js';
 import { ChecksumDuplicadoError } from '../video.errors.js';
+import type { CompleteUploadDto } from '../dto/complete-upload.dto.js';
 
 const { GENERATED_UUID } = vi.hoisted(() => ({
   GENERATED_UUID: '00000000-0000-4000-8000-000000000001',
@@ -33,7 +36,10 @@ vi.mock('node:crypto', async (importOriginal) => ({
 }));
 
 const SESSION_ID = '11111111-1111-4111-8111-111111111111';
+const OWNER_ID = 'usuario-pruebas-01';
 const BUCKET = 'videos';
+// Transacción opaca: solo se comprueba que llega al broker.
+const TX = {} as DrizzleTx;
 // Valor por defecto de MAX_UPLOAD_SIZE_BYTES (el test no define la variable).
 const MAX_UPLOAD_SIZE_BYTES = 2 * 1024 * 1024 * 1024;
 const OTHER_CONTENT_ID = '22222222-2222-4222-8222-222222222222';
@@ -59,15 +65,16 @@ function videoRow(overrides: Partial<VideoRow> = {}): VideoRow {
   return {
     id: SESSION_ID,
     status: 'borrador',
-    metadata: null,
     scheduled_at: null,
     youtube_url: null,
+    thumbnail_url: null,
     filename: 'tutorial.mp4',
     object_key: `${SESSION_ID}/tutorial.mp4`,
     minio_upload_id: 'upload-id-777',
     size_bytes: 10_485_760,
     checksum_sha256: null,
     checksum_declarado: null,
+    owner_id: OWNER_ID,
     created_at: new Date(0),
     ...overrides,
   };
@@ -96,7 +103,7 @@ describe('VideoUploadController', () => {
   };
   let repository: {
     crearBorrador: Mock<VideoRepository['crearBorrador']>;
-    buscarPorId: Mock<VideoRepository['buscarPorId']>;
+    buscarPorIdYPropietario: Mock<VideoRepository['buscarPorIdYPropietario']>;
     buscarPorChecksum: Mock<VideoRepository['buscarPorChecksum']>;
     marcarComoSubido: Mock<VideoRepository['marcarComoSubido']>;
     eliminar: Mock<VideoRepository['eliminar']>;
@@ -106,6 +113,7 @@ describe('VideoUploadController', () => {
   };
   let sessionValidator: {
     validar: Mock<SessionValidator['validar']>;
+    obtenerIdentidad: Mock<SessionValidator['obtenerIdentidad']>;
   };
   let controller: VideoUploadController;
 
@@ -151,8 +159,8 @@ describe('VideoUploadController', () => {
         .mockImplementation(({ checksum_declarado = null, ...input }) =>
           Promise.resolve(videoRow({ ...input, checksum_declarado })),
         ),
-      buscarPorId: vi
-        .fn<VideoRepository['buscarPorId']>()
+      buscarPorIdYPropietario: vi
+        .fn<VideoRepository['buscarPorIdYPropietario']>()
         .mockResolvedValue(videoRow()),
       buscarPorChecksum: vi
         .fn<VideoRepository['buscarPorChecksum']>()
@@ -160,15 +168,20 @@ describe('VideoUploadController', () => {
       eliminar: vi.fn<VideoRepository['eliminar']>().mockResolvedValue(),
       marcarComoSubido: vi
         .fn<VideoRepository['marcarComoSubido']>()
-        .mockImplementation((id, checksum) =>
-          Promise.resolve(videoRow({ id, checksum_sha256: checksum })),
-        ),
+        .mockImplementation(async (id, _ownerId, checksum, alActualizar) => {
+          const fila = videoRow({ id, checksum_sha256: checksum });
+          await alActualizar?.(fila, TX);
+          return fila;
+        }),
     };
     broker = {
       publish: vi.fn<MessageBrokerService['publish']>(),
     };
     sessionValidator = {
       validar: vi.fn<SessionValidator['validar']>().mockResolvedValue(true),
+      obtenerIdentidad: vi
+        .fn<SessionValidator['obtenerIdentidad']>()
+        .mockResolvedValue({ sub: OWNER_ID }),
     };
 
     controller = new VideoUploadController(
@@ -186,6 +199,7 @@ describe('VideoUploadController', () => {
       expect(result).toEqual({ status: 201, uploadSessionId: GENERATED_UUID });
       expect(minio.createMultipartUpload).toHaveBeenCalledWith(
         `${GENERATED_UUID}/tutorial.mp4`,
+        'video/mp4',
       );
       expect(repository.crearBorrador).toHaveBeenCalledWith({
         id: GENERATED_UUID,
@@ -193,9 +207,21 @@ describe('VideoUploadController', () => {
         object_key: `${GENERATED_UUID}/tutorial.mp4`,
         minio_upload_id: 'upload-id-777',
         size_bytes: 10_485_760,
+        owner_id: OWNER_ID,
         checksum_declarado: null,
       });
       expect(repository.buscarPorChecksum).not.toHaveBeenCalled();
+    });
+
+    it('toma owner_id de la identidad de sesión y no del cuerpo recibido', async () => {
+      await controller.initUpload(
+        validInitPayload({ ownerId: 'usuario-suplantado' }),
+        'corr-id',
+      );
+
+      expect(repository.crearBorrador).toHaveBeenCalledWith(
+        expect.objectContaining({ owner_id: OWNER_ID }),
+      );
     });
 
     it('acepta video/quicktime (.mov)', async () => {
@@ -217,6 +243,18 @@ describe('VideoUploadController', () => {
         controller.initUpload(validInitPayload(), ''),
       ).rejects.toThrow('sin sesión');
       expect(minio.createMultipartUpload).not.toHaveBeenCalled();
+    });
+
+    it('rechaza una petición sin identidad verificada antes de crear el multipart', async () => {
+      sessionValidator.obtenerIdentidad.mockRejectedValueOnce(
+        new UnauthorizedException({ error: 'UNAUTHORIZED' }),
+      );
+
+      await expect(
+        controller.initUpload(validInitPayload(), ''),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(minio.createMultipartUpload).not.toHaveBeenCalled();
+      expect(repository.crearBorrador).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -324,6 +362,30 @@ describe('VideoUploadController', () => {
         expect(repository.crearBorrador).not.toHaveBeenCalled();
       });
 
+      it('no revela el ID de un duplicado que pertenece a otra cuenta', async () => {
+        repository.buscarPorChecksum.mockResolvedValueOnce(
+          videoRow({
+            id: OTHER_CONTENT_ID,
+            owner_id: 'otro-propietario',
+            checksum_sha256: CHECKSUM_CALCULADO,
+          }),
+        );
+
+        const body = await cuerpoDelError(
+          controller.initUpload(
+            validInitPayload({ checksum: CHECKSUM_CALCULADO }),
+            '',
+          ),
+        );
+
+        expect(body).toMatchObject({
+          statusCode: 409,
+          error: 'DUPLICATE_CONTENT',
+        });
+        expect(body).not.toHaveProperty('existingContentId');
+        expect(minio.createMultipartUpload).not.toHaveBeenCalled();
+      });
+
       it.each([
         ['no hexadecimal', 'z'.repeat(64)],
         ['63 caracteres', 'a'.repeat(63)],
@@ -339,12 +401,27 @@ describe('VideoUploadController', () => {
       });
     });
 
-    it.todo(
-      'rechaza filenames con separadores de ruta (../, /) que alteran la object key',
-    );
-    it.todo(
-      'aborta el multipart upload si falla la creación del borrador en BD (hoy queda huérfano)',
-    );
+    it('rechaza filenames con separadores de ruta (../, /) que alteran la object key', async () => {
+      await expect(
+        controller.initUpload(
+          validInitPayload({ filename: '../../etc/passwd' }),
+          '',
+        ),
+      ).rejects.toThrow(BadRequestException);
+      expect(minio.createMultipartUpload).not.toHaveBeenCalled();
+    });
+
+    it('aborta el multipart upload si falla la creación del borrador en BD (hoy queda huérfano)', async () => {
+      repository.crearBorrador.mockRejectedValueOnce(new Error('bd error'));
+      await expect(
+        controller.initUpload(validInitPayload(), ''),
+      ).rejects.toThrow('bd error');
+      expect(minio.abortarMultipartUpload).toHaveBeenCalledWith(
+        BUCKET,
+        `${GENERATED_UUID}/tutorial.mp4`,
+        'upload-id-777',
+      );
+    });
   });
 
   describe('GET /api/content/:sessionId/part/:partNumber', () => {
@@ -363,7 +440,7 @@ describe('VideoUploadController', () => {
     });
 
     it('responde 404 si la sesión no existe, sin firmar nada', async () => {
-      repository.buscarPorId.mockResolvedValueOnce(null);
+      repository.buscarPorIdYPropietario.mockResolvedValueOnce(null);
 
       await expect(controller.getPresignedUrl(SESSION_ID, 1)).rejects.toThrow(
         NotFoundException,
@@ -371,7 +448,15 @@ describe('VideoUploadController', () => {
       expect(minio.getPresignedUrl).not.toHaveBeenCalled();
     });
 
-    it.todo('rechaza partNumber fuera del rango S3 (1..10000)');
+    it('rechaza partNumber fuera del rango S3 (1..10000)', async () => {
+      await expect(controller.getPresignedUrl(SESSION_ID, 0)).rejects.toThrow(
+        BadRequestException,
+      );
+      await expect(
+        controller.getPresignedUrl(SESSION_ID, 10001),
+      ).rejects.toThrow(BadRequestException);
+      expect(minio.getPresignedUrl).not.toHaveBeenCalled();
+    });
   });
 
   describe('GET /api/content/upload/:sessionId/status', () => {
@@ -393,7 +478,7 @@ describe('VideoUploadController', () => {
     });
 
     it('responde 404 si la sesión no existe', async () => {
-      repository.buscarPorId.mockResolvedValueOnce(null);
+      repository.buscarPorIdYPropietario.mockResolvedValueOnce(null);
 
       await expect(controller.getUploadStatus(SESSION_ID, '')).rejects.toThrow(
         NotFoundException,
@@ -439,7 +524,7 @@ describe('VideoUploadController', () => {
       expect(broker.publish).not.toHaveBeenCalled();
     });
 
-    it('ensambla, calcula el checksum, persiste y publica video.uploaded, en ese orden', async () => {
+    it('ensambla, calcula el checksum, persiste y publica m1.video.uploaded, en ese orden', async () => {
       const result = await controller.completeUpload(
         SESSION_ID,
         body,
@@ -462,20 +547,21 @@ describe('VideoUploadController', () => {
       );
       expect(repository.marcarComoSubido).toHaveBeenCalledWith(
         SESSION_ID,
+        OWNER_ID,
         CHECKSUM_CALCULADO,
+        expect.any(Function),
       );
       expect(broker.publish).toHaveBeenCalledWith(
-        'video.uploaded',
+        'm1.video.uploaded',
         {
           contentId: SESSION_ID,
+          ownerId: OWNER_ID,
           checksum: CHECKSUM_CALCULADO,
           storageUrl: `s3://${BUCKET}/${SESSION_ID}/tutorial.mp4`,
-          sessionId: SESSION_ID,
           sizeBytes: 10_485_760,
-          checksumSha256: CHECKSUM_CALCULADO,
           uploadedAt: expect.any(String) as string,
         },
-        { correlationId: 'corr-id' },
+        { correlationId: 'corr-id', tx: TX, eventVersion: 2 },
       );
 
       const order = [
@@ -487,18 +573,39 @@ describe('VideoUploadController', () => {
       expect(order).toEqual([...order].sort((a, b) => a - b));
     });
 
+    it('falla la petición si no se puede registrar el evento', async () => {
+      broker.publish.mockRejectedValueOnce(new Error('outbox caído'));
+
+      await expect(
+        controller.completeUpload(SESSION_ID, body, ''),
+      ).rejects.toThrow('outbox caído');
+      expect(repository.eliminar).not.toHaveBeenCalled();
+    });
+
     it('genera un correlationId si el header no viene', async () => {
       await controller.completeUpload(SESSION_ID, body, '');
 
       expect(broker.publish).toHaveBeenCalledWith(
-        'video.uploaded',
+        'm1.video.uploaded',
         expect.anything(),
-        { correlationId: GENERATED_UUID },
+        { correlationId: GENERATED_UUID, tx: TX, eventVersion: 2 },
       );
     });
 
+    it('oculta una sesión legada sin propietario con 404 uniforme', async () => {
+      repository.buscarPorIdYPropietario.mockResolvedValueOnce(
+        videoRow({ owner_id: null }),
+      );
+
+      await expect(
+        controller.completeUpload(SESSION_ID, body, 'corr-id'),
+      ).rejects.toThrow(NotFoundException);
+      expect(minio.completeMultipartUpload).not.toHaveBeenCalled();
+      expect(broker.publish).not.toHaveBeenCalled();
+    });
+
     it('responde 404 si la sesión no existe, sin tocar el storage', async () => {
-      repository.buscarPorId.mockResolvedValueOnce(null);
+      repository.buscarPorIdYPropietario.mockResolvedValueOnce(null);
 
       await expect(
         controller.completeUpload(SESSION_ID, body, ''),
@@ -526,9 +633,19 @@ describe('VideoUploadController', () => {
       expect(broker.publish).not.toHaveBeenCalled();
     });
 
-    it.todo(
-      'responde 400 si el body no trae parts o viene vacío (hoy lanza TypeError -> 500)',
-    );
+    it('responde 400 si el body no trae parts o viene vacío (hoy lanza TypeError -> 500)', async () => {
+      await expect(
+        controller.completeUpload(
+          SESSION_ID,
+          {} as unknown as CompleteUploadDto,
+          '',
+        ),
+      ).rejects.toThrow(BadRequestException);
+      await expect(
+        controller.completeUpload(SESSION_ID, { parts: [] }, ''),
+      ).rejects.toThrow(BadRequestException);
+      expect(minio.completeMultipartUpload).not.toHaveBeenCalled();
+    });
     it('responde 422 SIZE_MISMATCH sin hashear si el tamaño real no coincide con sizeBytes', async () => {
       minio.obtenerTamanoObjeto.mockResolvedValueOnce(1);
 
@@ -552,7 +669,7 @@ describe('VideoUploadController', () => {
     });
 
     it('es idempotente: si la sesión ya se completó devuelve el mismo resultado sin tocar S3 ni republicar', async () => {
-      repository.buscarPorId.mockResolvedValueOnce(
+      repository.buscarPorIdYPropietario.mockResolvedValueOnce(
         videoRow({ checksum_sha256: CHECKSUM_CALCULADO }),
       );
 
@@ -572,7 +689,7 @@ describe('VideoUploadController', () => {
       expect(broker.publish).not.toHaveBeenCalled();
     });
 
-    it('el payload de video.uploaded cumple docs/contratos/video.uploaded.schema.json', async () => {
+    it('el payload de m1.video.uploaded cumple docs/contratos/video.uploaded.schema.json', async () => {
       const schema: object = JSON.parse(
         readFileSync('docs/contratos/video.uploaded.schema.json', 'utf8'),
       ) as object;
@@ -583,22 +700,24 @@ describe('VideoUploadController', () => {
       const [[type, payload]] = broker.publish.mock.calls;
 
       const valido = validar({
-        id: 'evt-1',
+        id: '11111111-1111-4111-8111-111111111111',
         type,
-        version: 1,
+        version: 2,
         timestamp: new Date(0).toISOString(),
-        correlationId: 'corr-id',
-        causationId: 'corr-id',
-        source: 'module1-content',
+        correlationId: '22222222-2222-4222-8222-222222222222',
+        causationId: null,
+        source: 'module-1',
         payload,
       });
       expect(validar.errors ?? []).toEqual([]);
       expect(valido).toBe(true);
+      expect(payload).not.toHaveProperty('sessionId');
+      expect(payload).not.toHaveProperty('checksumSha256');
     });
 
     describe('verificación de integridad (US-A5)', () => {
       it('publica si el hash calculado coincide con el declarado', async () => {
-        repository.buscarPorId.mockResolvedValueOnce(
+        repository.buscarPorIdYPropietario.mockResolvedValueOnce(
           videoRow({ checksum_declarado: CHECKSUM_CALCULADO }),
         );
 
@@ -610,7 +729,7 @@ describe('VideoUploadController', () => {
       });
 
       it('responde 422 INTEGRITY_CHECK_FAILED, elimina objeto y sesión y no publica', async () => {
-        repository.buscarPorId.mockResolvedValueOnce(
+        repository.buscarPorIdYPropietario.mockResolvedValueOnce(
           videoRow({ checksum_declarado: CHECKSUM_DISTINTO }),
         );
 
@@ -632,7 +751,7 @@ describe('VideoUploadController', () => {
       });
 
       it('responde 422 aunque falle la limpieza del objeto', async () => {
-        repository.buscarPorId.mockResolvedValueOnce(
+        repository.buscarPorIdYPropietario.mockResolvedValueOnce(
           videoRow({ checksum_declarado: CHECKSUM_DISTINTO }),
         );
         minio.eliminarObjeto.mockRejectedValueOnce(new Error('S3 caído'));
@@ -648,7 +767,9 @@ describe('VideoUploadController', () => {
 
         expect(repository.marcarComoSubido).toHaveBeenCalledWith(
           SESSION_ID,
+          OWNER_ID,
           CHECKSUM_CALCULADO,
+          expect.any(Function),
         );
         expect(minio.eliminarObjeto).not.toHaveBeenCalled();
       });
@@ -657,7 +778,11 @@ describe('VideoUploadController', () => {
     describe('duplicado concurrente (índice único, US-A5)', () => {
       it('traduce ChecksumDuplicadoError a 409 con el contenido previo, limpia y no publica', async () => {
         repository.marcarComoSubido.mockRejectedValueOnce(
-          new ChecksumDuplicadoError(CHECKSUM_CALCULADO, OTHER_CONTENT_ID),
+          new ChecksumDuplicadoError(
+            CHECKSUM_CALCULADO,
+            OTHER_CONTENT_ID,
+            OWNER_ID,
+          ),
         );
 
         const error = controller.completeUpload(SESSION_ID, body, '');
@@ -673,6 +798,27 @@ describe('VideoUploadController', () => {
         );
         expect(repository.eliminar).toHaveBeenCalledWith(SESSION_ID);
         expect(broker.publish).not.toHaveBeenCalled();
+      });
+
+      it('no revela el ID del duplicado concurrente de otra cuenta', async () => {
+        repository.marcarComoSubido.mockRejectedValueOnce(
+          new ChecksumDuplicadoError(
+            CHECKSUM_CALCULADO,
+            OTHER_CONTENT_ID,
+            'otro-propietario',
+          ),
+        );
+
+        const error = controller.completeUpload(SESSION_ID, body, '');
+        await expect(error).rejects.toThrow(ConflictException);
+        expect(await cuerpoDelError(error)).not.toHaveProperty(
+          'existingContentId',
+        );
+        expect(minio.eliminarObjeto).toHaveBeenCalledWith(
+          BUCKET,
+          `${SESSION_ID}/tutorial.mp4`,
+        );
+        expect(repository.eliminar).toHaveBeenCalledWith(SESSION_ID);
       });
 
       it('propaga otros errores de BD sin borrar la carga', async () => {
@@ -706,7 +852,9 @@ describe('VideoUploadController', () => {
     it.each(endpoints)(
       '%s responde 409, aborta el multipart y elimina la sesión si otra carga ya se completó',
       async (_caso, llamar) => {
-        repository.buscarPorId.mockResolvedValueOnce(sesionConChecksum());
+        repository.buscarPorIdYPropietario.mockResolvedValueOnce(
+          sesionConChecksum(),
+        );
         repository.buscarPorChecksum.mockResolvedValueOnce(otroYaCompletado());
 
         expect(await cuerpoDelError(llamar())).toEqual({
@@ -729,7 +877,9 @@ describe('VideoUploadController', () => {
     );
 
     it('no detiene la sesión si el checksum encontrado es el suyo propio', async () => {
-      repository.buscarPorId.mockResolvedValueOnce(sesionConChecksum());
+      repository.buscarPorIdYPropietario.mockResolvedValueOnce(
+        sesionConChecksum(),
+      );
       repository.buscarPorChecksum.mockResolvedValueOnce(
         videoRow({ checksum_sha256: CHECKSUM_CALCULADO }),
       );
@@ -747,7 +897,9 @@ describe('VideoUploadController', () => {
     });
 
     it('responde 409 aunque falle el abort del multipart', async () => {
-      repository.buscarPorId.mockResolvedValueOnce(sesionConChecksum());
+      repository.buscarPorIdYPropietario.mockResolvedValueOnce(
+        sesionConChecksum(),
+      );
       repository.buscarPorChecksum.mockResolvedValueOnce(otroYaCompletado());
       minio.abortarMultipartUpload.mockRejectedValueOnce(
         new Error('NoSuchUpload'),
